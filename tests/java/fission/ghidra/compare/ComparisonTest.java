@@ -33,13 +33,23 @@ public final class ComparisonTest {
 			long hostImageBase, long fissionImageBase, long ghidraSize, long fissionSize,
 			String ghidraError, String fissionError, List<SourceLine> left,
 			List<SourceLine> right) {
+		return result(ghidraName, hostEntry, fissionEntry, hostImageBase, fissionImageBase,
+			ghidraSize, fissionSize, ghidraError, fissionError, left, right,
+			"rust_sleigh", false, null);
+	}
+
+	private static ComparisonResult result(String ghidraName, long hostEntry, long fissionEntry,
+			long hostImageBase, long fissionImageBase, long ghidraSize, long fissionSize,
+			String ghidraError, String fissionError, List<SourceLine> left,
+			List<SourceLine> right, String engineUsed, boolean fellBack, String fallbackReason) {
 		FunctionIdentity identity = FunctionIdentity.evaluate(
 			ghidraName, hostEntry, ghidraSize,
 			fissionError == null ? "fission_" + ghidraName : "", fissionEntry, fissionSize,
 			fissionEntry, fissionError);
 		ComparisonMetadata metadata = new ComparisonMetadata(
 			"demo.elf", "ELF64", "x86_64", 64, "a".repeat(64),
-			"12.2 (PUBLIC 20261016)", "0.1.0", "1.2.0", "b".repeat(40), "c");
+			"12.2 (PUBLIC 20261016)", "0.1.0", "1.2.0", "b".repeat(40), "c",
+			engineUsed, fellBack, fallbackReason);
 		return ComparisonResult.create(identity, hostEntry, fissionEntry,
 			hostImageBase, fissionImageBase, metadata,
 			"int f()\nreturn 0;", "uint f()\nreturn 0;",
@@ -207,6 +217,15 @@ public final class ComparisonTest {
 			.get("success").getAsBoolean(), "export ghidra success");
 		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
 			.get("success").getAsBoolean(), "export fission success");
+		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("engine_used").getAsString().equals("rust_sleigh"),
+			"export fission engine used");
+		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("fell_back").getAsBoolean() == false, "export fission fell back false");
+		check(root.getAsJsonObject("stats").get("similarity_available").getAsBoolean(),
+			"export similarity available");
+		check(!root.getAsJsonObject("stats").get("similarity").isJsonNull(),
+			"export similarity numeric");
 		check(root.getAsJsonObject("alignment").get("algorithm").getAsString()
 			.equals(LineAligner.ALGORITHM_MYERS), "export alignment algorithm");
 		check(root.getAsJsonObject("function").get("identity_consistent").getAsBoolean(),
@@ -258,6 +277,12 @@ public final class ComparisonTest {
 			.get("error").getAsString().contains("bridge_closed"), "export fission error");
 		check(root.getAsJsonObject("engines").getAsJsonObject("ghidra")
 			.get("success").getAsBoolean(), "export ghidra success with fission failure");
+		check(root.getAsJsonObject("stats").get("similarity_available").getAsBoolean() == false,
+			"export similarity unavailable on failure");
+		check(root.getAsJsonObject("stats").get("similarity").isJsonNull(),
+			"export similarity null on failure");
+		check(failedFission.stats().summary(false).contains("similarity N/A"),
+			"summary similarity N/A on failure");
 
 		ComparisonResult failedGhidra = result("f", 0x401000L, 0x201000L,
 			0x400000L, 0x200000L, 34, 34, "Ghidra failed", null,
@@ -268,6 +293,21 @@ public final class ComparisonTest {
 			.get("success").getAsBoolean() == false, "export ghidra failure state");
 		check(ghidraRoot.getAsJsonObject("engines").getAsJsonObject("fission")
 			.get("success").getAsBoolean(), "export fission success with ghidra failure");
+		check(ghidraRoot.getAsJsonObject("stats").get("similarity").isJsonNull(),
+			"export similarity null on ghidra failure");
+
+		ComparisonResult fallback = result("f", 0x401000L, 0x201000L,
+			0x400000L, 0x200000L, 34, 34, null, null,
+			lines("int f()"), lines("uint f()"), "fallback", true, "decompiler error");
+		JsonObject fallbackRoot = JsonParser.parseString(ComparisonExporter.toJson(fallback))
+			.getAsJsonObject();
+		JsonObject fallbackEngine = fallbackRoot.getAsJsonObject("engines")
+			.getAsJsonObject("fission");
+		check(fallbackEngine.get("fell_back").getAsBoolean(), "export fission fallback flag");
+		check(fallbackEngine.get("fallback_reason").getAsString().equals("decompiler error"),
+			"export fission fallback reason");
+		check(fallbackEngine.get("engine_used").getAsString().equals("fallback"),
+			"export fission fallback engine");
 	}
 
 	private static void testAlignmentAlgorithms() {

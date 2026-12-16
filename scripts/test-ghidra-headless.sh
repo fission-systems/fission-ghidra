@@ -111,7 +111,8 @@ public class VerifyFission extends GhidraScript {
                 currentProgram.getName(), session.info().format(), session.info().arch(),
                 session.info().bits(), session.binarySha256(), GhidraEnvironment.versionString(),
                 session.info().sdkVersion(), session.info().engineVersion(),
-                session.info().engineCommit(), result.codeLanguage());
+                session.info().engineCommit(), result.codeLanguage(),
+                result.engineUsed(), result.fellBack(), result.fallbackReason());
             var comparison = ComparisonResult.create(
                 identity, hostAddress, mappedEntry,
                 session.mapper().hostImageBase(), session.mapper().fissionImageBase(),
@@ -131,6 +132,13 @@ public class VerifyFission extends GhidraScript {
             println("GHIDRA_VERSION_PRESENT="
                 + (comparison.ghidraVersion() != null && !comparison.ghidraVersion().equals("unknown")));
             println("ALIGNMENT_ALGORITHM=" + comparison.alignmentAlgorithm());
+            println("FISSION_FALLBACK_INFO="
+                + (result.engineUsed() != null && !result.engineUsed().isBlank()));
+            var cancelledToken = new fission.ghidra.host.CancellationToken();
+            cancelledToken.cancel();
+            var cancelled = session.decompileGhidraHostAddress(hostAddress, cancelledToken);
+            println("GHIDRA_CANCEL_SUPPORTED="
+                + (!cancelled.success() && cancelled.errorMessage().contains("cancelled")));
         }
 
         Path executable = Path.of(currentProgram.getExecutablePath());
@@ -164,7 +172,7 @@ if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHea
 	exit 1
 fi
 
-grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|GHIDRA_DECOMPILE_|GHIDRA_LINE_|COMPARISON_|FUNCTION_IDENTITY_|BINARY_SHA256_|GHIDRA_VERSION_|ALIGNMENT_|FILE_MISMATCH_CODE=' "$log" \
+grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|GHIDRA_DECOMPILE_|GHIDRA_LINE_|COMPARISON_|FUNCTION_IDENTITY_|BINARY_SHA256_|GHIDRA_VERSION_|ALIGNMENT_|FISSION_FALLBACK_|GHIDRA_CANCEL_|FILE_MISMATCH_CODE=' "$log" \
 	| sed -E 's/^.*VerifyFission\.java> //; s/ \(GhidraScript\).*$//'
 
 for expected in \
@@ -185,6 +193,8 @@ for expected in \
 	'BINARY_SHA256_PRESENT=true' \
 	'GHIDRA_VERSION_PRESENT=true' \
 	'ALIGNMENT_ALGORITHM=myers' \
+	'FISSION_FALLBACK_INFO=true' \
+	'GHIDRA_CANCEL_SUPPORTED=true' \
 	'FILE_MISMATCH_CODE=program_file_changed'; do
 	if ! grep -q "$expected" "$log"; then
 		echo "Missing expected headless result: $expected" >&2

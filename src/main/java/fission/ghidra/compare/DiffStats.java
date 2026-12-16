@@ -19,9 +19,17 @@ public record DiffStats(
 	}
 
 	public String summary() {
-		return String.format(java.util.Locale.ROOT,
-			"lines %d / %d | equal %d | changed %d | only-left %d | only-right %d | similarity %.1f%%",
-			leftLines, rightLines, equalLines, changedLines, leftOnlyLines, rightOnlyLines,
+		return summary(true);
+	}
+
+	public String summary(boolean similarityAvailable) {
+		String counts = String.format(java.util.Locale.ROOT,
+			"lines %d / %d | equal %d | changed %d | only-left %d | only-right %d",
+			leftLines, rightLines, equalLines, changedLines, leftOnlyLines, rightOnlyLines);
+		if (!similarityAvailable) {
+			return counts + " | similarity N/A";
+		}
+		return counts + String.format(java.util.Locale.ROOT, " | similarity %.1f%%",
 			similarity * 100.0);
 	}
 }

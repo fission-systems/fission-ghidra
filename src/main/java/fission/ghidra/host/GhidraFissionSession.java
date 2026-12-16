@@ -87,6 +87,11 @@ public final class GhidraFissionSession implements AutoCloseable {
 		return decompiler.decompile(ghidraAddressOffset);
 	}
 
+	public GhidraDecompilation decompileGhidraHostAddress(long ghidraAddressOffset,
+			CancellationToken cancellationToken) {
+		return decompiler.decompile(ghidraAddressOffset, cancellationToken);
+	}
+
 	@Override
 	public void close() {
 		try {

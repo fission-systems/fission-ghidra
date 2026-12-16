@@ -19,7 +19,8 @@ import ghidra.app.decompiler.DecompiledFunction;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Program;
-import ghidra.util.task.TaskMonitor;
+import ghidra.util.exception.CancelledException;
+import ghidra.util.task.TaskMonitorAdapter;
 
 /**
  * Read-only wrapper around Ghidra's existing decompiler for comparison output.
@@ -58,11 +59,19 @@ public final class GhidraDecompilerService implements AutoCloseable {
 	}
 
 	public synchronized GhidraDecompilation decompile(long ghidraAddressOffset) {
+		return decompile(ghidraAddressOffset, new CancellationToken());
+	}
+
+	public synchronized GhidraDecompilation decompile(long ghidraAddressOffset,
+			CancellationToken cancellationToken) {
 		if (closed) {
 			return GhidraDecompilation.failure("Ghidra decompiler service is closed");
 		}
 		if (openError != null) {
 			return GhidraDecompilation.failure(openError);
+		}
+		if (cancellationToken != null && cancellationToken.isCancelled()) {
+			return GhidraDecompilation.failure("Ghidra decompilation cancelled");
 		}
 		Address address = program.getAddressFactory().getDefaultAddressSpace()
 			.getAddress(ghidraAddressOffset);
@@ -79,11 +88,15 @@ public final class GhidraDecompilerService implements AutoCloseable {
 		DecompileResults results;
 		try {
 			results = decompiler.decompileFunction(function, DECOMPILE_TIMEOUT_SECONDS,
-				TaskMonitor.DUMMY);
+				monitorFor(cancellationToken));
 		}
 		catch (RuntimeException | LinkageError e) {
 			return GhidraDecompilation.failure("Ghidra decompilation failed: "
 				+ e.getClass().getSimpleName() + ": " + e.getMessage(),
+				functionEntry, functionName, functionSize);
+		}
+		if (cancellationToken != null && cancellationToken.isCancelled()) {
+			return GhidraDecompilation.failure("Ghidra decompilation cancelled",
 				functionEntry, functionName, functionSize);
 		}
 		if (results == null) {
@@ -91,6 +104,10 @@ public final class GhidraDecompilerService implements AutoCloseable {
 				functionEntry, functionName, functionSize);
 		}
 		if (!results.decompileCompleted()) {
+			if (results.isCancelled()) {
+				return GhidraDecompilation.failure("Ghidra decompilation cancelled",
+					functionEntry, functionName, functionSize);
+			}
 			String reason = results.getErrorMessage();
 			if (results.isTimedOut()) {
 				reason = "timed out after " + DECOMPILE_TIMEOUT_SECONDS + " seconds";
@@ -143,6 +160,25 @@ public final class GhidraDecompilerService implements AutoCloseable {
 			}
 		}
 		return lineAddresses;
+	}
+
+	private static TaskMonitorAdapter monitorFor(CancellationToken cancellationToken) {
+		if (cancellationToken == null) {
+			return new TaskMonitorAdapter();
+		}
+		return new TaskMonitorAdapter() {
+			@Override
+			public boolean isCancelled() {
+				return cancellationToken.isCancelled() || super.isCancelled();
+			}
+
+			@Override
+			public void checkCancelled() throws CancelledException {
+				if (isCancelled()) {
+					throw new CancelledException("Ghidra decompilation cancelled");
+				}
+			}
+		};
 	}
 
 	@Override

@@ -6,10 +6,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JComponent;
@@ -35,6 +36,7 @@ import fission.ghidra.compare.ComparisonResult;
 import fission.ghidra.compare.FunctionIdentity;
 import fission.ghidra.compare.SourceLine;
 import fission.ghidra.compare.SourceLines;
+import fission.ghidra.host.CancellationToken;
 import fission.ghidra.host.GhidraDecompilation;
 import fission.ghidra.host.GhidraEnvironment;
 import fission.ghidra.host.GhidraFissionSession;
@@ -54,10 +56,15 @@ import resources.Icons;
  * generation is still current.
  */
 public final class FissionProvider extends ComponentProvider {
+	private static final int ANALYSIS_QUEUE_CAPACITY = 4;
+	private static final int CLOSE_QUEUE_CAPACITY = 16;
+	private static final int EXPORT_QUEUE_CAPACITY = 4;
+
 	private final FissionPlugin plugin;
 	private final FissionComparisonPanel panel;
-	private final ExecutorService analysisExecutor;
-	private final ExecutorService closeExecutor;
+	private final ThreadPoolExecutor analysisExecutor;
+	private final ThreadPoolExecutor closeExecutor;
+	private final ThreadPoolExecutor exportExecutor;
 	private final AtomicLong attachGeneration = new AtomicLong();
 	private final AtomicLong decompileGeneration = new AtomicLong();
 
@@ -72,26 +79,50 @@ public final class FissionProvider extends ComponentProvider {
 	private Long currentRequestedEntry;
 	private Future<?> pendingOpenTask;
 	private Future<?> pendingDecompileTask;
+	private CancellationToken activeToken;
 
 	public FissionProvider(FissionPlugin plugin, PluginTool tool) {
 		super(tool, "Fission Comparison", plugin.getName());
 		this.plugin = plugin;
 		this.panel = new FissionComparisonPanel();
-		this.analysisExecutor = Executors.newSingleThreadExecutor(runnable -> {
-			Thread thread = new Thread(runnable, "Fission-Analysis");
-			thread.setDaemon(true);
-			return thread;
-		});
-		this.closeExecutor = Executors.newSingleThreadExecutor(runnable -> {
-			Thread thread = new Thread(runnable, "Fission-Close");
-			thread.setDaemon(true);
-			return thread;
-		});
+		this.analysisExecutor =
+			newBoundedSingleThreadExecutor("Fission-Analysis", ANALYSIS_QUEUE_CAPACITY);
+		this.closeExecutor =
+			newBoundedSingleThreadExecutor("Fission-Close", CLOSE_QUEUE_CAPACITY);
+		this.exportExecutor =
+			newBoundedSingleThreadExecutor("Fission-Export", EXPORT_QUEUE_CAPACITY);
 		panel.setRowSelectionListener(this::handleRowClicked);
 
 		setDefaultWindowPosition(WindowPosition.RIGHT);
 		setVisible(true);
 		createActions();
+	}
+
+	private static ThreadPoolExecutor newBoundedSingleThreadExecutor(String name, int capacity) {
+		return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+			new ArrayBlockingQueue<>(capacity),
+			runnable -> {
+				Thread thread = new Thread(runnable, name);
+				thread.setDaemon(true);
+				return thread;
+			},
+			(runnable, executor) -> {
+				if (executor.isShutdown()) {
+					throw new RejectedExecutionException(name + " executor is shut down");
+				}
+				// Keep the latest work when an executor queue reaches its bound.
+				executor.getQueue().poll();
+				executor.execute(runnable);
+			});
+	}
+
+	private void cancelInFlightWork() {
+		cancelPending(pendingDecompileTask);
+		pendingDecompileTask = null;
+		if (activeToken != null) {
+			activeToken.cancel();
+			activeToken = null;
+		}
 	}
 
 	private void createActions() {
@@ -155,8 +186,7 @@ public final class FissionProvider extends ComponentProvider {
 			currentRequestedEntry = null;
 		}
 		cancelPending(pendingOpenTask);
-		cancelPending(pendingDecompileTask);
-		pendingDecompileTask = null;
+		cancelInFlightWork();
 		opening = true;
 		decompileGeneration.incrementAndGet();
 		long attachId = attachGeneration.incrementAndGet();
@@ -220,9 +250,8 @@ public final class FissionProvider extends ComponentProvider {
 			return;
 		}
 		cancelPending(pendingOpenTask);
-		cancelPending(pendingDecompileTask);
 		pendingOpenTask = null;
-		pendingDecompileTask = null;
+		cancelInFlightWork();
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {
@@ -330,11 +359,13 @@ public final class FissionProvider extends ComponentProvider {
 		panel.showLoading(functionName + " @ " + AddressMapper.toHex(entryOffset),
 			"Decompiling with Ghidra and Fission...");
 
-		cancelPending(pendingDecompileTask);
+		cancelInFlightWork();
+		CancellationToken token = new CancellationToken();
+		activeToken = token;
 		pendingDecompileTask = submitAnalysis(() -> {
 			// Latest-wins scheduling: a queued request that has been superseded
 			// returns here without touching either decompiler.
-			if (isStale(generation)) {
+			if (isStale(generation) || token.isCancelled()) {
 				return;
 			}
 			DecompilationResult fissionResult = null;
@@ -350,18 +381,18 @@ public final class FissionProvider extends ComponentProvider {
 			catch (RuntimeException e) {
 				fissionError = e.getClass().getSimpleName() + ": " + e.getMessage();
 			}
-			if (isStale(generation)) {
+			if (isStale(generation) || token.isCancelled()) {
 				return;
 			}
 			GhidraDecompilation ghidraResult;
 			try {
-				ghidraResult = active.decompileGhidraHostAddress(entryOffset);
+				ghidraResult = active.decompileGhidraHostAddress(entryOffset, token);
 			}
 			catch (RuntimeException e) {
 				ghidraResult = GhidraDecompilation.failure(
 					e.getClass().getSimpleName() + ": " + e.getMessage());
 			}
-			if (isStale(generation)) {
+			if (isStale(generation) || token.isCancelled()) {
 				return;
 			}
 			try {
@@ -416,7 +447,10 @@ public final class FissionProvider extends ComponentProvider {
 			program.getName(), info.format(), info.arch(), info.bits(),
 			session.binarySha256(), GhidraEnvironment.versionString(),
 			info.sdkVersion(), info.engineVersion(), info.engineCommit(),
-			fissionResult != null ? fissionResult.codeLanguage() : null);
+			fissionResult != null ? fissionResult.codeLanguage() : null,
+			fissionResult != null ? fissionResult.engineUsed() : null,
+			fissionResult != null && fissionResult.fellBack(),
+			fissionResult != null ? fissionResult.fallbackReason() : null);
 		return ComparisonResult.create(
 			identity,
 			entryOffset,
@@ -483,13 +517,27 @@ public final class FissionProvider extends ComponentProvider {
 		if (!selected.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
 			target = target.resolveSibling(selected.getName() + ".json");
 		}
+		final Path exportTarget = target;
+		panel.setStatusText("Exporting comparison artifact...");
 		try {
-			ComparisonExporter.write(result, target);
-			panel.setStatusText("Exported comparison artifact: " + target);
+			exportExecutor.execute(() -> {
+				try {
+					ComparisonExporter.write(result, exportTarget);
+					SwingUtilities.invokeLater(
+						() -> panel.setStatusText("Exported comparison artifact: " + exportTarget));
+				}
+				catch (IOException e) {
+					SwingUtilities.invokeLater(() -> Msg.showError(this, panel, "Export failed",
+						"Could not write comparison artifact: " + e.getMessage(), e));
+				}
+				catch (RuntimeException e) {
+					SwingUtilities.invokeLater(() -> Msg.showError(this, panel, "Export failed",
+						"Unexpected export failure: " + e.getMessage(), e));
+				}
+			});
 		}
-		catch (IOException e) {
-			Msg.showError(this, panel, "Export failed",
-				"Could not write comparison artifact: " + e.getMessage(), e);
+		catch (RejectedExecutionException e) {
+			panel.setStatusText("Export failed: plugin is shutting down.");
 		}
 	}
 
@@ -563,9 +611,8 @@ public final class FissionProvider extends ComponentProvider {
 	public void dispose() {
 		disposed = true;
 		cancelPending(pendingOpenTask);
-		cancelPending(pendingDecompileTask);
 		pendingOpenTask = null;
-		pendingDecompileTask = null;
+		cancelInFlightWork();
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {
@@ -575,5 +622,6 @@ public final class FissionProvider extends ComponentProvider {
 		}
 		analysisExecutor.shutdownNow();
 		closeExecutor.shutdown();
+		exportExecutor.shutdown();
 	}
 }

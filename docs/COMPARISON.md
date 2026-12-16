@@ -49,11 +49,18 @@ Ghidra and Fission success/error states are preserved independently:
   partial comparison with whichever side succeeded.
 - `engines.ghidra.success/error` and `engines.fission.success/error` are
   exported, and the panel marks a failed side and shows both error summaries.
+- Fission fallback details are preserved in the artifact under
+  `engines.fission.engine_used`, `fell_back` and `fallback_reason`, and a
+  fallback warning is shown in the panel.
 - A fatal Fission session error schedules session teardown asynchronously;
   running **Compare Current Function** (F8) starts a fresh session and retries.
 - Superseded queued analysis tasks are cancelled with `Future.cancel(false)` in
-  addition to generation checks; active work is bounded by the decompiler
-  timeouts and bridge teardown on session close.
+  addition to generation checks. In-flight Ghidra decompilation is cooperatively
+  cancelled via a `TaskMonitorAdapter` backed by `CancellationToken`; closing a
+  session kills the bridge process to unblock active Fission requests.
+- Analysis/close/export executors use bounded queues (4/16/4), dropping the
+  oldest queued task when full so the latest request is retained. JSON export
+  file writing runs on the background export executor.
 
 ## Statistics
 
@@ -67,9 +74,13 @@ Each comparison produces line-level counts:
 | `changed_lines` | Paired rows with different text |
 | `ghidra_only_lines` | Lines present only in Ghidra output |
 | `fission_only_lines` | Lines present only in Fission output |
-| `similarity` | `2 * equal_lines / (ghidra_lines + fission_lines)`; `1.0` when both are empty |
+| `similarity_available` | `false` when either decompiler failed |
+| `similarity` | `2 * equal_lines / (ghidra_lines + fission_lines)`; `1.0` when both are empty; `null` in JSON when unavailable |
 
-The panel displays a compact form of these metrics above the two columns.
+When either engine fails, similarity is shown as **N/A** in the panel and exported
+as `null` with `similarity_available: false`; the line counts remain available
+for the partial output that did succeed. The panel displays a compact form of
+these metrics above the two columns.
 
 ## Address synchronization
 
@@ -134,7 +145,10 @@ printed, UTF-8, trailing newline). Suggested filename:
       "engine_version": "1.2.0",
       "engine_commit": "...",
       "sdk_version": "0.1.0",
-      "code_language": "c"
+      "code_language": "c",
+      "engine_used": "rust_sleigh",
+      "fell_back": false,
+      "fallback_reason": null
     }
   },
   "alignment": {
@@ -149,6 +163,7 @@ printed, UTF-8, trailing newline). Suggested filename:
     "changed_lines": 13,
     "ghidra_only_lines": 1,
     "fission_only_lines": 8,
+    "similarity_available": true,
     "similarity": 0.14634146341463414
   },
   "ghidra_code": "...",

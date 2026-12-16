@@ -203,16 +203,24 @@ public final class FissionComparisonPanel extends JPanel {
 		this.currentResult = result;
 		titleLabel.setText("Fission Comparison: " + result.functionName()
 			+ " @ " + AddressMapper.toHex(result.hostEntry()));
-		statsLabel.setText(result.stats().summary());
+		statsLabel.setText(result.stats().summary(result.similarityAvailable()));
 		ghidraHeaderLabel.setText("Ghidra Decompiler (" + result.ghidraLines().size()
 			+ (result.ghidraError() != null ? " lines, failed)" : " lines)"));
 		fissionHeaderLabel.setText("Fission " + safe(result.engineVersion())
 			+ " (" + result.fissionLines().size()
 			+ (result.fissionError() != null ? " lines, failed)" : " lines)"));
-		if (result.identity() != null && !result.identity().consistent()
-				&& !result.identity().warnings().isEmpty()) {
-			warningLabel.setText("Identity warning: "
-				+ String.join("; ", result.identity().warnings()));
+		java.util.List<String> warnings = new java.util.ArrayList<>();
+		if (result.identity() != null && !result.identity().consistent()) {
+			warnings.addAll(result.identity().warnings());
+		}
+		if (result.fissionFellBack()) {
+			String reason = result.fissionFallbackReason();
+			warnings.add("Fission fell back" + (reason == null || reason.isBlank()
+				? ""
+				: ": " + reason));
+		}
+		if (!warnings.isEmpty()) {
+			warningLabel.setText("Warning: " + String.join("; ", warnings));
 			warningLabel.setVisible(true);
 		}
 		else {

@@ -29,7 +29,8 @@ public record ComparisonResult(
 
 	public ComparisonResult {
 		metadata = metadata == null
-			? new ComparisonMetadata("", "", "", 0, null, null, null, null, null, null)
+			? new ComparisonMetadata("", "", "", 0, null, null, null, null, null, null,
+				null, false, null)
 			: metadata;
 		ghidraCode = ghidraCode == null ? "" : ghidraCode;
 		fissionCode = fissionCode == null ? "" : fissionCode;
@@ -102,6 +103,23 @@ public record ComparisonResult(
 
 	public String fissionCodeLanguage() {
 		return metadata.fissionCodeLanguage();
+	}
+
+	public String fissionEngineUsed() {
+		return metadata.fissionEngineUsed();
+	}
+
+	public boolean fissionFellBack() {
+		return metadata.fissionFellBack();
+	}
+
+	public String fissionFallbackReason() {
+		return metadata.fissionFallbackReason();
+	}
+
+	/** Similarity is meaningful only when both decompilers completed. */
+	public boolean similarityAvailable() {
+		return ghidraError == null && fissionError == null;
 	}
 
 	/** Find the aligned row containing a Ghidra-space address, or -1. */

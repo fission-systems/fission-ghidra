@@ -11,5 +11,8 @@ public record ComparisonMetadata(
 		String sdkVersion,
 		String engineVersion,
 		String engineCommit,
-		String fissionCodeLanguage) {
+		String fissionCodeLanguage,
+		String fissionEngineUsed,
+		boolean fissionFellBack,
+		String fissionFallbackReason) {
 }

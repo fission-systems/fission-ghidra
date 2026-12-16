@@ -23,6 +23,7 @@ public final class ComparisonExporter {
 	private static final Gson GSON = new GsonBuilder()
 		.setPrettyPrinting()
 		.disableHtmlEscaping()
+		.serializeNulls()
 		.create();
 
 	private ComparisonExporter() {
@@ -109,6 +110,9 @@ public final class ComparisonExporter {
 		fissionEngine.addProperty("engine_commit", result.engineCommit());
 		fissionEngine.addProperty("sdk_version", result.sdkVersion());
 		fissionEngine.addProperty("code_language", result.fissionCodeLanguage());
+		fissionEngine.addProperty("engine_used", result.fissionEngineUsed());
+		fissionEngine.addProperty("fell_back", result.fissionFellBack());
+		fissionEngine.addProperty("fallback_reason", result.fissionFallbackReason());
 		engines.add("fission", fissionEngine);
 		root.add("engines", engines);
 
@@ -126,7 +130,14 @@ public final class ComparisonExporter {
 		stats.addProperty("changed_lines", s.changedLines());
 		stats.addProperty("ghidra_only_lines", s.leftOnlyLines());
 		stats.addProperty("fission_only_lines", s.rightOnlyLines());
-		stats.addProperty("similarity", s.similarity());
+		boolean similarityAvailable = result.similarityAvailable();
+		stats.addProperty("similarity_available", similarityAvailable);
+		if (similarityAvailable) {
+			stats.addProperty("similarity", s.similarity());
+		}
+		else {
+			stats.add("similarity", JsonNull.INSTANCE);
+		}
 		root.add("stats", stats);
 
 		root.addProperty("ghidra_code", result.ghidraCode());
