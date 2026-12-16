@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,10 +30,13 @@ import fission.ghidra.client.DecompilationResult;
 import fission.ghidra.client.SessionInfo;
 import fission.ghidra.compare.AddressSpan;
 import fission.ghidra.compare.ComparisonExporter;
+import fission.ghidra.compare.ComparisonMetadata;
 import fission.ghidra.compare.ComparisonResult;
+import fission.ghidra.compare.FunctionIdentity;
 import fission.ghidra.compare.SourceLine;
 import fission.ghidra.compare.SourceLines;
 import fission.ghidra.host.GhidraDecompilation;
+import fission.ghidra.host.GhidraEnvironment;
 import fission.ghidra.host.GhidraFissionSession;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.address.Address;
@@ -66,6 +70,8 @@ public final class FissionProvider extends ComponentProvider {
 	private Long pendingEntry;
 	private String pendingName;
 	private Long currentRequestedEntry;
+	private Future<?> pendingOpenTask;
+	private Future<?> pendingDecompileTask;
 
 	public FissionProvider(FissionPlugin plugin, PluginTool tool) {
 		super(tool, "Fission Comparison", plugin.getName());
@@ -148,13 +154,16 @@ public final class FissionProvider extends ComponentProvider {
 			pendingName = null;
 			currentRequestedEntry = null;
 		}
+		cancelPending(pendingOpenTask);
+		cancelPending(pendingDecompileTask);
+		pendingDecompileTask = null;
 		opening = true;
 		decompileGeneration.incrementAndGet();
 		long attachId = attachGeneration.incrementAndGet();
 		panel.showLoading("Loading Fission session: " + program.getName(),
 			"Starting Python bridge and loading binary with fission-python...");
 
-		submitAnalysis(() -> {
+		pendingOpenTask = submitAnalysis(() -> {
 			// Drop queued work for a program that is no longer current before
 			// validating the file or starting another Python process.
 			if (disposed || attachId != attachGeneration.get()) {
@@ -210,6 +219,10 @@ public final class FissionProvider extends ComponentProvider {
 		if (program == null || program != currentProgram) {
 			return;
 		}
+		cancelPending(pendingOpenTask);
+		cancelPending(pendingDecompileTask);
+		pendingOpenTask = null;
+		pendingDecompileTask = null;
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {
@@ -317,32 +330,49 @@ public final class FissionProvider extends ComponentProvider {
 		panel.showLoading(functionName + " @ " + AddressMapper.toHex(entryOffset),
 			"Decompiling with Ghidra and Fission...");
 
-		submitAnalysis(() -> {
+		cancelPending(pendingDecompileTask);
+		pendingDecompileTask = submitAnalysis(() -> {
 			// Latest-wins scheduling: a queued request that has been superseded
 			// returns here without touching either decompiler.
 			if (isStale(generation)) {
 				return;
 			}
+			DecompilationResult fissionResult = null;
+			String fissionError = null;
+			boolean fissionFatal = false;
 			try {
-				DecompilationResult fissionResult = active.decompileHostAddress(entryOffset);
-				if (isStale(generation)) {
-					return;
-				}
-				GhidraDecompilation ghidraResult = active.decompileGhidraHostAddress(entryOffset);
-				if (isStale(generation)) {
-					return;
-				}
-				ComparisonResult comparison = buildComparison(program, active, entryOffset,
-					functionName, ghidraResult, fissionResult);
-				SwingUtilities.invokeLater(() -> handleComparison(program, generation, active,
-					entryOffset, functionName, comparison));
+				fissionResult = active.decompileHostAddress(entryOffset);
 			}
 			catch (BridgeException e) {
-				SwingUtilities.invokeLater(
-					() -> handleDecompileFailure(program, generation, active, e));
+				fissionError = formatError(e);
+				fissionFatal = e.isSessionFatal();
 			}
 			catch (RuntimeException e) {
-				Msg.warn(this, "Unexpected Fission decompilation failure", e);
+				fissionError = e.getClass().getSimpleName() + ": " + e.getMessage();
+			}
+			if (isStale(generation)) {
+				return;
+			}
+			GhidraDecompilation ghidraResult;
+			try {
+				ghidraResult = active.decompileGhidraHostAddress(entryOffset);
+			}
+			catch (RuntimeException e) {
+				ghidraResult = GhidraDecompilation.failure(
+					e.getClass().getSimpleName() + ": " + e.getMessage());
+			}
+			if (isStale(generation)) {
+				return;
+			}
+			try {
+				ComparisonResult comparison = buildComparison(program, active, entryOffset,
+					functionName, ghidraResult, fissionResult, fissionError);
+				boolean fatal = fissionFatal;
+				SwingUtilities.invokeLater(() -> handleComparison(program, generation, active,
+					entryOffset, functionName, comparison, fatal));
+			}
+			catch (RuntimeException e) {
+				Msg.warn(this, "Unexpected comparison build failure", e);
 				String message = e.getClass().getSimpleName() + ": " + e.getMessage();
 				SwingUtilities.invokeLater(() -> handleDecompileFailure(program, generation, active,
 					new BridgeException("internal_error", message, e)));
@@ -356,39 +386,55 @@ public final class FissionProvider extends ComponentProvider {
 
 	private static ComparisonResult buildComparison(Program program, GhidraFissionSession session,
 			long entryOffset, String functionName, GhidraDecompilation ghidraResult,
-			DecompilationResult fissionResult) {
+			DecompilationResult fissionResult, String fissionError) {
 		AddressMapper mapper = session.mapper();
 		SessionInfo info = session.info();
-		Map<Integer, List<AddressSpan>> fissionLineAddresses =
-			SourceLines.fromFissionMappings(fissionResult.lineMappings());
-		List<SourceLine> fissionLines =
-			SourceLines.fromCode(fissionResult.code(), fissionLineAddresses);
+		long mappedEntry = mapper.toFission(entryOffset);
+		List<SourceLine> fissionLines = List.of();
+		String fissionCode = "";
+		if (fissionResult != null) {
+			Map<Integer, List<AddressSpan>> fissionLineAddresses =
+				SourceLines.fromFissionMappings(fissionResult.lineMappings());
+			fissionLines = SourceLines.fromCode(fissionResult.code(), fissionLineAddresses);
+			fissionCode = fissionResult.code();
+		}
 		List<SourceLine> ghidraLines =
 			ghidraResult.success() ? ghidraResult.lines() : List.of();
+		String ghidraName = ghidraResult.functionName().isBlank()
+			? functionName
+			: ghidraResult.functionName();
+		long ghidraFunctionEntry = ghidraResult.functionEntry() >= 0
+			? ghidraResult.functionEntry()
+			: entryOffset;
+		String fissionName = fissionResult != null ? fissionResult.name() : "";
+		long fissionAddress = fissionResult != null ? fissionResult.address() : mappedEntry;
+		long fissionSize = fissionResult != null ? fissionResult.size() : 0;
+		FunctionIdentity identity = FunctionIdentity.evaluate(
+			ghidraName, ghidraFunctionEntry, ghidraResult.functionSize(),
+			fissionName, fissionAddress, fissionSize, mappedEntry, fissionError);
+		ComparisonMetadata metadata = new ComparisonMetadata(
+			program.getName(), info.format(), info.arch(), info.bits(),
+			session.binarySha256(), GhidraEnvironment.versionString(),
+			info.sdkVersion(), info.engineVersion(), info.engineCommit(),
+			fissionResult != null ? fissionResult.codeLanguage() : null);
 		return ComparisonResult.create(
-			functionName,
+			identity,
 			entryOffset,
-			mapper.toFission(entryOffset),
+			mappedEntry,
 			mapper.hostImageBase(),
 			mapper.fissionImageBase(),
-			program.getName(),
-			info.format(),
-			info.arch(),
-			info.bits(),
-			info.sdkVersion(),
-			info.engineVersion(),
-			info.engineCommit(),
-			fissionResult.codeLanguage(),
+			metadata,
 			ghidraResult.code(),
-			fissionResult.code(),
+			fissionCode,
 			ghidraResult.success() ? null : ghidraResult.errorMessage(),
+			fissionError,
 			ghidraLines,
 			fissionLines);
 	}
 
 	private void handleComparison(Program program, long generation,
 			GhidraFissionSession active, long entryOffset, String functionName,
-			ComparisonResult comparison) {
+			ComparisonResult comparison, boolean fissionFatal) {
 		if (disposed || generation != decompileGeneration.get() || program != currentProgram
 				|| session != active) {
 			return;
@@ -396,6 +442,11 @@ public final class FissionProvider extends ComponentProvider {
 		panel.showComparison(comparison);
 		if (lastAddress != null) {
 			panel.highlightHostAddress(lastAddress.getOffset(), active.mapper());
+		}
+		if (fissionFatal && session == active) {
+			session = null;
+			currentRequestedEntry = null;
+			closeSessionAsync(active);
 		}
 	}
 
@@ -462,12 +513,19 @@ public final class FissionProvider extends ComponentProvider {
 		}
 	}
 
-	private void submitAnalysis(Runnable task) {
+	private Future<?> submitAnalysis(Runnable task) {
 		try {
-			analysisExecutor.execute(task);
+			return analysisExecutor.submit(task);
 		}
 		catch (RejectedExecutionException ignored) {
 			// Plugin is shutting down; no new work should be queued.
+			return null;
+		}
+	}
+
+	private static void cancelPending(Future<?> future) {
+		if (future != null) {
+			future.cancel(false);
 		}
 	}
 
@@ -504,6 +562,10 @@ public final class FissionProvider extends ComponentProvider {
 
 	public void dispose() {
 		disposed = true;
+		cancelPending(pendingOpenTask);
+		cancelPending(pendingDecompileTask);
+		pendingOpenTask = null;
+		pendingDecompileTask = null;
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {

@@ -7,64 +7,101 @@ import fission.ghidra.client.AddressMapper;
 
 /**
  * Complete comparison between Ghidra's and Fission's decompilation of one
- * function, including aligned rows, line-level stats and address mappings.
+ * function, including aligned rows, line-level stats, identity validation,
+ * engine failure states and address mappings.
  */
 public record ComparisonResult(
-		String functionName,
+		FunctionIdentity identity,
 		long hostEntry,
 		long fissionEntry,
 		long hostImageBase,
 		long fissionImageBase,
-		String programName,
-		String programFormat,
-		String programArch,
-		int programBits,
-		String sdkVersion,
-		String engineVersion,
-		String engineCommit,
-		String fissionCodeLanguage,
+		ComparisonMetadata metadata,
 		String ghidraCode,
 		String fissionCode,
 		String ghidraError,
+		String fissionError,
 		List<SourceLine> ghidraLines,
 		List<SourceLine> fissionLines,
 		List<AlignedRow> rows,
-		DiffStats stats) {
+		DiffStats stats,
+		String alignmentAlgorithm) {
 
 	public ComparisonResult {
+		metadata = metadata == null
+			? new ComparisonMetadata("", "", "", 0, null, null, null, null, null, null)
+			: metadata;
 		ghidraCode = ghidraCode == null ? "" : ghidraCode;
 		fissionCode = fissionCode == null ? "" : fissionCode;
 		ghidraLines = ghidraLines == null ? List.of() : List.copyOf(ghidraLines);
 		fissionLines = fissionLines == null ? List.of() : List.copyOf(fissionLines);
 		rows = rows == null ? List.of() : List.copyOf(rows);
+		alignmentAlgorithm = alignmentAlgorithm == null ? "unknown" : alignmentAlgorithm;
 	}
 
 	public static ComparisonResult create(
-			String functionName,
+			FunctionIdentity identity,
 			long hostEntry,
 			long fissionEntry,
 			long hostImageBase,
 			long fissionImageBase,
-			String programName,
-			String programFormat,
-			String programArch,
-			int programBits,
-			String sdkVersion,
-			String engineVersion,
-			String engineCommit,
-			String fissionCodeLanguage,
+			ComparisonMetadata metadata,
 			String ghidraCode,
 			String fissionCode,
 			String ghidraError,
+			String fissionError,
 			List<SourceLine> ghidraLines,
 			List<SourceLine> fissionLines) {
 		AlignmentResult alignment = LineAligner.align(ghidraLines, fissionLines);
 		return new ComparisonResult(
-			functionName, hostEntry, fissionEntry, hostImageBase, fissionImageBase,
-			programName, programFormat, programArch, programBits,
-			sdkVersion, engineVersion, engineCommit, fissionCodeLanguage,
-			ghidraCode, fissionCode, ghidraError,
-			ghidraLines, fissionLines, alignment.rows(), alignment.stats());
+			identity, hostEntry, fissionEntry, hostImageBase, fissionImageBase, metadata,
+			ghidraCode, fissionCode, ghidraError, fissionError,
+			ghidraLines, fissionLines, alignment.rows(), alignment.stats(),
+			alignment.algorithm());
+	}
+
+	public String functionName() {
+		return identity == null ? "unknown" : identity.ghidraName();
+	}
+
+	public String programName() {
+		return metadata.programName();
+	}
+
+	public String programFormat() {
+		return metadata.programFormat();
+	}
+
+	public String programArch() {
+		return metadata.programArch();
+	}
+
+	public int programBits() {
+		return metadata.programBits();
+	}
+
+	public String binarySha256() {
+		return metadata.binarySha256();
+	}
+
+	public String ghidraVersion() {
+		return metadata.ghidraVersion();
+	}
+
+	public String sdkVersion() {
+		return metadata.sdkVersion();
+	}
+
+	public String engineVersion() {
+		return metadata.engineVersion();
+	}
+
+	public String engineCommit() {
+		return metadata.engineCommit();
+	}
+
+	public String fissionCodeLanguage() {
+		return metadata.fissionCodeLanguage();
 	}
 
 	/** Find the aligned row containing a Ghidra-space address, or -1. */

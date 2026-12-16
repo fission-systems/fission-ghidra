@@ -92,12 +92,15 @@ Limitations for P0:
   diagnostics, so the child process can never block on a full stderr pipe.
 
 Each attach and decompile request carries a monotonically increasing
-generation. Queued tasks check their generation before touching the bridge, so
-superseded requests are skipped instead of delaying the latest one. Responses
-that arrive after the program changed, the cursor moved to another function, or
-the plugin was disposed are ignored. Repeated cursor events for the same
-function are coalesced. The UI thread never blocks on file hashing, Python/SDK
-work, Ghidra decompilation, diffing or process teardown.
+generation. Superseded queued tasks are cancelled and also check their
+generation before touching either decompiler, so they are skipped instead of
+delaying the latest one. Responses that arrive after the program changed, the
+cursor moved to another function, or the plugin was disposed are ignored.
+Repeated cursor events for the same function are coalesced. Program close and
+plugin disposal cancel pending tasks and tear down the active session
+asynchronously (killing the bridge process unblocks any active request). The UI
+thread never blocks on file hashing, Python/SDK work, Ghidra decompilation,
+diffing or process teardown.
 
 ## Comparison pipeline
 
@@ -106,15 +109,25 @@ work, Ghidra decompilation, diffing or process teardown.
 2. Ghidra token addresses are grouped by `ClangLine` number; Fission line
    mappings are normalized into `AddressSpan`s. Both sides become ordered
    `SourceLine` lists.
-3. `LineAligner` runs a Myers line diff (positional fallback for very large
-   outputs), pairs adjacent removals/insertions into changed rows, computes
-   prefix/suffix inline ranges and line-level stats.
-4. `FissionComparisonPanel` renders aligned rows in two synchronized
-   `DiffCodeView` columns with row/inline highlights and line-number gutters.
-5. Each row retains both sides' address spans. Clicking a row resolves a
+3. `FunctionIdentity` compares Ghidra's function entry/size against Fission's
+   returned function address/size and records warnings if the engines selected
+   different functions or boundaries.
+4. `LineAligner` runs a Myers line diff bounded by both 4000 combined lines and
+   a 32 MiB trace memory budget (positional fallback otherwise), pairs adjacent
+   removals/insertions into changed rows, computes prefix/suffix inline ranges
+   and line-level stats, and reports the algorithm used.
+5. Ghidra and Fission success/error states are kept independently; a Fission
+   failure still allows a partial comparison with Ghidra output and is exported
+   as a per-engine failure state.
+6. `FissionComparisonPanel` renders aligned rows in two synchronized
+   `DiffCodeView` columns with row/inline highlights, line-number gutters and
+   identity warnings.
+7. Each row retains both sides' address spans. Clicking a row resolves a
    Ghidra-space address (mapping Fission addresses through `AddressMapper`) and
    calls `ProgramPlugin.goTo`; listing cursor movement highlights the matching
-   row. `ComparisonExporter` serializes the result as deterministic JSON.
+   row. `ComparisonExporter` serializes the result as deterministic JSON with
+   Ghidra version, binary SHA-256, alignment algorithm, identity warnings and
+   per-engine success/error fields.
 
 ## Program identity validation
 

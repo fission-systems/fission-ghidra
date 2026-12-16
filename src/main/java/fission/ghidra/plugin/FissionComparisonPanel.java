@@ -35,6 +35,7 @@ public final class FissionComparisonPanel extends JPanel {
 	private final JTextArea messageArea = new JTextArea();
 	private final JLabel titleLabel = new JLabel("Fission");
 	private final JLabel statsLabel = new JLabel(" ");
+	private final JLabel warningLabel = new JLabel(" ");
 	private final JLabel statusLabel = new JLabel(" ");
 	private final JLabel ghidraHeaderLabel = new JLabel("Ghidra Decompiler");
 	private final JLabel fissionHeaderLabel = new JLabel("Fission Decompiler");
@@ -84,10 +85,15 @@ public final class FissionComparisonPanel extends JPanel {
 		titleLabel.setBorder(BorderFactory.createEmptyBorder(6, 8, 2, 8));
 		statsLabel.setBorder(BorderFactory.createEmptyBorder(0, 8, 4, 8));
 		statsLabel.setFont(statsLabel.getFont().deriveFont(Font.PLAIN, 11f));
+		warningLabel.setBorder(BorderFactory.createEmptyBorder(0, 8, 4, 8));
+		warningLabel.setFont(warningLabel.getFont().deriveFont(Font.BOLD, 11f));
+		warningLabel.setForeground(new Color(170, 80, 0));
+		warningLabel.setVisible(false);
 		statusLabel.setBorder(BorderFactory.createEmptyBorder(4, 8, 6, 8));
 		statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 11f));
 		headerPanel.add(titleLabel);
 		headerPanel.add(statsLabel);
+		headerPanel.add(warningLabel);
 
 		add(headerPanel, BorderLayout.NORTH);
 		add(cards, BorderLayout.CENTER);
@@ -148,6 +154,7 @@ public final class FissionComparisonPanel extends JPanel {
 		currentResult = null;
 		titleLabel.setText(title == null ? " " : title);
 		statsLabel.setText(" ");
+		warningLabel.setVisible(false);
 		statusLabel.setText(" ");
 		messageArea.setText(message == null ? "" : message);
 		messageArea.setCaretPosition(0);
@@ -158,6 +165,7 @@ public final class FissionComparisonPanel extends JPanel {
 		currentResult = null;
 		titleLabel.setText(title == null ? " " : title);
 		statsLabel.setText(" ");
+		warningLabel.setVisible(false);
 		statusLabel.setText("Working...");
 		messageArea.setText(message == null ? "" : message);
 		messageArea.setCaretPosition(0);
@@ -168,6 +176,7 @@ public final class FissionComparisonPanel extends JPanel {
 		currentResult = null;
 		titleLabel.setText(title == null ? "Fission error" : title);
 		statsLabel.setText(" ");
+		warningLabel.setVisible(false);
 		statusLabel.setText("Fission error");
 		messageArea.setText(message == null ? "" : message);
 		messageArea.setCaretPosition(0);
@@ -181,6 +190,7 @@ public final class FissionComparisonPanel extends JPanel {
 			+ info.functionCount() + " functions | engine " + info.engineVersion()
 			+ " (" + FissionPluginPackage.formatCommit(info.engineCommit()) + ") | SDK "
 			+ info.sdkVersion());
+		warningLabel.setVisible(false);
 		statusLabel.setText("Select a function to compare Ghidra and Fission decompilation.");
 		messageArea.setText("Select a function in the listing to compare Ghidra and Fission.\n"
 			+ "Use the Fission toolbar action (F8) to refresh the current function.");
@@ -197,15 +207,32 @@ public final class FissionComparisonPanel extends JPanel {
 		ghidraHeaderLabel.setText("Ghidra Decompiler (" + result.ghidraLines().size()
 			+ (result.ghidraError() != null ? " lines, failed)" : " lines)"));
 		fissionHeaderLabel.setText("Fission " + safe(result.engineVersion())
-			+ " (" + result.fissionLines().size() + " lines)");
+			+ " (" + result.fissionLines().size()
+			+ (result.fissionError() != null ? " lines, failed)" : " lines)"));
+		if (result.identity() != null && !result.identity().consistent()
+				&& !result.identity().warnings().isEmpty()) {
+			warningLabel.setText("Identity warning: "
+				+ String.join("; ", result.identity().warnings()));
+			warningLabel.setVisible(true);
+		}
+		else {
+			warningLabel.setVisible(false);
+		}
 		ghidraView.setRows(result.rows());
 		fissionView.setRows(result.rows());
 		int columns = Math.max(ghidraView.getColumns(), fissionView.getColumns());
 		ghidraView.setColumnsWidth(columns);
 		fissionView.setColumnsWidth(columns);
 		updateGutters(result.rows());
+		java.util.List<String> errors = new java.util.ArrayList<>();
 		if (result.ghidraError() != null) {
-			statusLabel.setText("Ghidra decompilation failed: " + result.ghidraError());
+			errors.add("Ghidra failed: " + result.ghidraError());
+		}
+		if (result.fissionError() != null) {
+			errors.add("Fission failed: " + result.fissionError());
+		}
+		if (!errors.isEmpty()) {
+			statusLabel.setText(String.join(" | ", errors));
 		}
 		else {
 			statusLabel.setText(

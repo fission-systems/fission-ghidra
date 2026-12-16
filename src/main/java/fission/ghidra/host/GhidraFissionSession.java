@@ -23,13 +23,15 @@ public final class GhidraFissionSession implements AutoCloseable {
 	private final AddressMapper mapper;
 	private final SessionInfo info;
 	private final GhidraDecompilerService decompiler;
+	private final String binarySha256;
 
 	private GhidraFissionSession(FissionClient client, AddressMapper mapper, SessionInfo info,
-			GhidraDecompilerService decompiler) {
+			GhidraDecompilerService decompiler, String binarySha256) {
 		this.client = client;
 		this.mapper = mapper;
 		this.info = info;
 		this.decompiler = decompiler;
+		this.binarySha256 = binarySha256;
 	}
 
 	public static GhidraFissionSession open(Program program) throws BridgeException {
@@ -38,15 +40,17 @@ public final class GhidraFissionSession implements AutoCloseable {
 
 	public static GhidraFissionSession open(Program program, Map<String, ?> options)
 			throws BridgeException {
-		String executablePath = ProgramIdentityValidator.validate(program);
+		ProgramIdentityValidator.ValidatedProgram validated =
+			ProgramIdentityValidator.validate(program);
 
 		FissionClient client = FissionClient.start();
 		try {
-			SessionInfo info = client.open(executablePath, options);
+			SessionInfo info = client.open(validated.path(), options);
 			long ghidraImageBase = program.getImageBase().getOffset();
 			AddressMapper mapper = new AddressMapper(ghidraImageBase, info.imageBase());
 			GhidraDecompilerService decompiler = new GhidraDecompilerService(program);
-			return new GhidraFissionSession(client, mapper, info, decompiler);
+			return new GhidraFissionSession(client, mapper, info, decompiler,
+				validated.sha256());
 		}
 		catch (BridgeException | RuntimeException e) {
 			client.close();
@@ -60,6 +64,10 @@ public final class GhidraFissionSession implements AutoCloseable {
 
 	public AddressMapper mapper() {
 		return mapper;
+	}
+
+	public String binarySha256() {
+		return binarySha256;
 	}
 
 	/** Decompile the function containing a Ghidra address (mapped to Fission). */

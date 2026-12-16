@@ -71,9 +71,10 @@ fission_ghidra_bridge (Python)  ->  fission-python SDK  ->  Fission Rust engine
   Swing updates happen on the event thread and stale responses are discarded by
   generation checks.
 - **Comparison view.** Ghidra's existing `DecompInterface` and the Fission SDK
-  produce independent outputs; a Myers line alignment, changed-line/inline
-  highlighting, statistics and address-mapped rows make differences visible
-  without modifying either decompiler.
+  produce independent outputs; a memory-bounded Myers line alignment,
+  function-identity checks, independent per-engine failure states,
+  changed-line/inline highlighting, statistics and address-mapped rows make
+  differences visible without modifying either decompiler.
 - **Program identity validation.** Before starting Python, the plugin checks
   that the program is backed by a readable local file whose SHA-256/MD5 matches
   the hash Ghidra recorded at import and refuses unverifiable programs.
@@ -81,6 +82,9 @@ fission_ghidra_bridge (Python)  ->  fission-python SDK  ->  Fission Rust engine
   are mapped by image-base-relative offset, so rebased imports work as well as
   identical-base imports. Clicking a line in either comparison column jumps
   Ghidra to the corresponding mapped address.
+- **Reproducible artifacts.** Exported JSON records Ghidra version, binary
+  SHA-256, Fission engine/commit/SDK versions, image bases, alignment
+  algorithm, function-boundary warnings and per-engine success/error state.
 - **Compatibility.** The bridge handshake exchanges protocol version, bridge
   version, Python version, SDK version and Fission engine identity. The plugin
   refuses incompatible protocols or SDK versions instead of guessing.

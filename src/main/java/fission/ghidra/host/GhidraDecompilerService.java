@@ -73,6 +73,9 @@ public final class GhidraDecompilerService implements AutoCloseable {
 			return GhidraDecompilation.failure(
 				"No Ghidra function contains address " + AddressMapper.toHex(ghidraAddressOffset));
 		}
+		long functionEntry = function.getEntryPoint().getOffset();
+		String functionName = function.getName();
+		long functionSize = function.getBody().getNumAddresses();
 		DecompileResults results;
 		try {
 			results = decompiler.decompileFunction(function, DECOMPILE_TIMEOUT_SECONDS,
@@ -80,10 +83,12 @@ public final class GhidraDecompilerService implements AutoCloseable {
 		}
 		catch (RuntimeException | LinkageError e) {
 			return GhidraDecompilation.failure("Ghidra decompilation failed: "
-				+ e.getClass().getSimpleName() + ": " + e.getMessage());
+				+ e.getClass().getSimpleName() + ": " + e.getMessage(),
+				functionEntry, functionName, functionSize);
 		}
 		if (results == null) {
-			return GhidraDecompilation.failure("Ghidra decompiler returned no result");
+			return GhidraDecompilation.failure("Ghidra decompiler returned no result",
+				functionEntry, functionName, functionSize);
 		}
 		if (!results.decompileCompleted()) {
 			String reason = results.getErrorMessage();
@@ -93,7 +98,8 @@ public final class GhidraDecompilerService implements AutoCloseable {
 			else if (reason == null || reason.isBlank()) {
 				reason = "decompilation did not complete";
 			}
-			return GhidraDecompilation.failure("Ghidra decompilation failed: " + reason);
+			return GhidraDecompilation.failure("Ghidra decompilation failed: " + reason,
+				functionEntry, functionName, functionSize);
 		}
 		DecompiledFunction decompiled = results.getDecompiledFunction();
 		String code = decompiled == null || decompiled.getC() == null
@@ -103,9 +109,11 @@ public final class GhidraDecompilerService implements AutoCloseable {
 			collectLineAddresses(results.getCCodeMarkup());
 		List<SourceLine> lines = SourceLines.fromCode(code, lineAddresses);
 		if (lines.isEmpty()) {
-			return GhidraDecompilation.failure("Ghidra decompiler produced no C output");
+			return GhidraDecompilation.failure("Ghidra decompiler produced no C output",
+				functionEntry, functionName, functionSize);
 		}
-		return GhidraDecompilation.success(code, lines);
+		return GhidraDecompilation.success(code, lines, functionEntry, functionName,
+			functionSize);
 	}
 
 	private static Map<Integer, List<AddressSpan>> collectLineAddresses(ClangTokenGroup markup) {

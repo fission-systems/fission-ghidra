@@ -25,11 +25,17 @@ import ghidra.program.model.listing.Program;
 final class ProgramIdentityValidator {
 	private static final int BUFFER_SIZE = 64 * 1024;
 
+	record ValidatedProgram(String path, String sha256) {
+	}
+
 	private ProgramIdentityValidator() {
 	}
 
-	/** Validate and return the normalized local path to the executable file. */
-	static String validate(Program program) throws BridgeException {
+	/**
+	 * Validate the backing file and return its normalized local path and
+	 * SHA-256 digest for comparison artifacts.
+	 */
+	static ValidatedProgram validate(Program program) throws BridgeException {
 		if (program == null) {
 			throw new BridgeException("no_program", "No Ghidra program is active");
 		}
@@ -50,11 +56,11 @@ final class ProgramIdentityValidator {
 				"Ghidra program '" + program.getName() + "' is not backed by a readable local file: "
 					+ executablePath + ". Restore the file or re-import the binary.");
 		}
-		verifyRecordedHash(program, file);
-		return file.toAbsolutePath().normalize().toString();
+		String actualSha256 = verifyRecordedHash(program, file);
+		return new ValidatedProgram(file.toAbsolutePath().normalize().toString(), actualSha256);
 	}
 
-	private static void verifyRecordedHash(Program program, Path file) throws BridgeException {
+	private static String verifyRecordedHash(Program program, Path file) throws BridgeException {
 		String expectedSha256 = normalizeHash(program.getExecutableSHA256());
 		String expectedMd5 = normalizeHash(program.getExecutableMD5());
 		if (expectedSha256 == null && expectedMd5 == null) {
@@ -63,17 +69,18 @@ final class ProgramIdentityValidator {
 					+ "' has no recorded executable SHA-256/MD5, so its identity cannot be "
 					+ "verified against " + file + ". Re-import the binary from a local file.");
 		}
+		String actualSha256 = hashFile(file, "SHA-256");
 		if (expectedSha256 != null) {
-			String actualSha256 = hashFile(file, "SHA-256");
 			if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
 				throw mismatch(program, file, "SHA-256", expectedSha256, actualSha256);
 			}
-			return;
+			return actualSha256;
 		}
 		String actualMd5 = hashFile(file, "MD5");
 		if (!expectedMd5.equalsIgnoreCase(actualMd5)) {
 			throw mismatch(program, file, "MD5", expectedMd5, actualMd5);
 		}
+		return actualSha256;
 	}
 
 	private static BridgeException mismatch(Program program, Path file, String algorithm,

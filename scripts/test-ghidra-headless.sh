@@ -62,9 +62,12 @@ import ghidra.framework.plugintool.util.PluginPackage;
 import ghidra.util.classfinder.ClassSearcher;
 import fission.ghidra.client.BridgeException;
 import fission.ghidra.client.DecompilationResult;
+import fission.ghidra.compare.ComparisonMetadata;
 import fission.ghidra.compare.ComparisonResult;
+import fission.ghidra.compare.FunctionIdentity;
 import fission.ghidra.compare.SourceLines;
 import fission.ghidra.host.GhidraDecompilation;
+import fission.ghidra.host.GhidraEnvironment;
 import fission.ghidra.host.GhidraFissionSession;
 import fission.ghidra.plugin.FissionPluginPackage;
 
@@ -99,19 +102,35 @@ public class VerifyFission extends GhidraScript {
 
             var fissionLines = SourceLines.fromCode(result.code(),
                 SourceLines.fromFissionMappings(result.lineMappings()));
-            var comparison = ComparisonResult.create(
-                "sum_bytes", hostAddress, session.mapper().toFission(hostAddress),
-                session.mapper().hostImageBase(), session.mapper().fissionImageBase(),
+            long mappedEntry = session.mapper().toFission(hostAddress);
+            var identity = FunctionIdentity.evaluate(
+                "sum_bytes", hostAddress, ghidra.functionSize(),
+                result.name(), result.address(), result.size(), mappedEntry,
+                ghidra.success() ? null : ghidra.errorMessage());
+            var metadata = new ComparisonMetadata(
                 currentProgram.getName(), session.info().format(), session.info().arch(),
-                session.info().bits(), session.info().sdkVersion(),
-                session.info().engineVersion(), session.info().engineCommit(),
-                result.codeLanguage(), ghidra.code(), result.code(),
-                ghidra.success() ? null : ghidra.errorMessage(),
+                session.info().bits(), session.binarySha256(), GhidraEnvironment.versionString(),
+                session.info().sdkVersion(), session.info().engineVersion(),
+                session.info().engineCommit(), result.codeLanguage());
+            var comparison = ComparisonResult.create(
+                identity, hostAddress, mappedEntry,
+                session.mapper().hostImageBase(), session.mapper().fissionImageBase(),
+                metadata, ghidra.code(), result.code(),
+                ghidra.success() ? null : ghidra.errorMessage(), null,
                 ghidra.success() ? ghidra.lines() : java.util.List.of(), fissionLines);
             println("COMPARISON_ROWS=" + comparison.rows().size());
             println("COMPARISON_STATS=" + comparison.stats().summary());
             println("COMPARISON_ADDRESS_MAPS="
                 + (comparison.rowForHostAddress(hostAddress, session.mapper()) >= 0));
+            println("GHIDRA_FUNCTION_SIZE=" + ghidra.functionSize());
+            println("FISSION_FUNCTION_SIZE=" + result.size());
+            println("FUNCTION_IDENTITY_CONSISTENT=" + comparison.identity().consistent());
+            println("FUNCTION_IDENTITY_WARNINGS=" + comparison.identity().warnings());
+            println("BINARY_SHA256_PRESENT="
+                + (comparison.binarySha256() != null && comparison.binarySha256().length() == 64));
+            println("GHIDRA_VERSION_PRESENT="
+                + (comparison.ghidraVersion() != null && !comparison.ghidraVersion().equals("unknown")));
+            println("ALIGNMENT_ALGORITHM=" + comparison.alignmentAlgorithm());
         }
 
         Path executable = Path.of(currentProgram.getExecutablePath());
@@ -138,7 +157,6 @@ log="$tmp_dir/headless.log"
 if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHeadless" \
 	"$tmp_dir/project" TestProj \
 	-import "$tmp_dir/fixture/sample.elf" \
-	-noanalysis \
 	-scriptPath "$tmp_dir/scripts" \
 	-postScript VerifyFission.java \
 	-deleteproject > "$log" 2>&1; then
@@ -146,7 +164,7 @@ if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHea
 	exit 1
 fi
 
-grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|FILE_MISMATCH_CODE=' "$log" \
+grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|GHIDRA_DECOMPILE_|GHIDRA_LINE_|COMPARISON_|FUNCTION_IDENTITY_|BINARY_SHA256_|GHIDRA_VERSION_|ALIGNMENT_|FILE_MISMATCH_CODE=' "$log" \
 	| sed -E 's/^.*VerifyFission\.java> //; s/ \(GhidraScript\).*$//'
 
 for expected in \
@@ -163,6 +181,10 @@ for expected in \
 	'GHIDRA_DECOMPILE_HAS_NAME=true' \
 	'GHIDRA_LINE_ADDRESSES=true' \
 	'COMPARISON_ADDRESS_MAPS=true' \
+	'FUNCTION_IDENTITY_CONSISTENT=true' \
+	'BINARY_SHA256_PRESENT=true' \
+	'GHIDRA_VERSION_PRESENT=true' \
+	'ALIGNMENT_ALGORITHM=myers' \
 	'FILE_MISMATCH_CODE=program_file_changed'; do
 	if ! grep -q "$expected" "$log"; then
 		echo "Missing expected headless result: $expected" >&2

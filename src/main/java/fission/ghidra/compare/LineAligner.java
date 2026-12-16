@@ -13,7 +13,14 @@ import java.util.List;
  * to a positional pairing to keep memory use bounded.
  */
 public final class LineAligner {
-	private static final int MAX_LINES_FOR_MYERS = 4000;
+	/** Maximum combined line count for attempting Myers alignment. */
+	public static final int MAX_LINES_FOR_MYERS = 4000;
+	/** Hard budget for Myers trace arrays; exceeding it falls back to positional pairing. */
+	public static final long MAX_TRACE_BYTES = 32L * 1024 * 1024;
+	public static final String ALGORITHM_MYERS = "myers";
+	public static final String ALGORITHM_FALLBACK_LINES = "positional_fallback_lines";
+	public static final String ALGORITHM_FALLBACK_MEMORY = "positional_fallback_memory";
+	public static final String ALGORITHM_EMPTY = "empty";
 
 	private LineAligner() {
 	}
@@ -22,16 +29,27 @@ public final class LineAligner {
 		List<SourceLine> l = left == null ? List.of() : left;
 		List<SourceLine> r = right == null ? List.of() : right;
 		List<AlignedRow> rows;
+		String algorithm;
 		if (l.isEmpty() && r.isEmpty()) {
 			rows = List.of();
+			algorithm = ALGORITHM_EMPTY;
 		}
 		else if (l.size() + r.size() > MAX_LINES_FOR_MYERS) {
 			rows = fallback(l, r);
+			algorithm = ALGORITHM_FALLBACK_LINES;
 		}
 		else {
-			rows = fromOperations(diff(l, r));
+			List<Op> operations = diff(l, r);
+			if (operations == null) {
+				rows = fallback(l, r);
+				algorithm = ALGORITHM_FALLBACK_MEMORY;
+			}
+			else {
+				rows = fromOperations(operations);
+				algorithm = ALGORITHM_MYERS;
+			}
 		}
-		return new AlignmentResult(rows, stats(rows, l.size(), r.size()));
+		return new AlignmentResult(rows, stats(rows, l.size(), r.size()), algorithm);
 	}
 
 	private enum OpType {
@@ -62,9 +80,13 @@ public final class LineAligner {
 		int max = n + m;
 		int offset = max;
 		int[] v = new int[2 * max + 2];
+		long bytesPerStep = (long) v.length * Integer.BYTES;
 		List<int[]> trace = new ArrayList<>();
 
 		for (int d = 0; d <= max; d++) {
+			if ((long) (d + 1) * bytesPerStep > MAX_TRACE_BYTES) {
+				return null;
+			}
 			trace.add(v.clone());
 			for (int k = -d; k <= d; k += 2) {
 				int x;
@@ -85,7 +107,7 @@ public final class LineAligner {
 				}
 			}
 		}
-		throw new IllegalStateException("Myers diff failed to find an edit script");
+		return null;
 	}
 
 	private static List<Op> backtrack(List<int[]> trace, int offset, int n, int m,

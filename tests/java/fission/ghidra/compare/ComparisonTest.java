@@ -22,8 +22,28 @@ public final class ComparisonTest {
 		testOrderAndSymmetry();
 		testAddressSync();
 		testExporter();
+		testFunctionIdentityAndFailureStates();
+		testAlignmentAlgorithms();
 		testLargeFallback();
+		testMemoryBudgetFallback();
 		System.out.println("Comparison tests passed (" + assertions + " assertions).");
+	}
+
+	private static ComparisonResult result(String ghidraName, long hostEntry, long fissionEntry,
+			long hostImageBase, long fissionImageBase, long ghidraSize, long fissionSize,
+			String ghidraError, String fissionError, List<SourceLine> left,
+			List<SourceLine> right) {
+		FunctionIdentity identity = FunctionIdentity.evaluate(
+			ghidraName, hostEntry, ghidraSize,
+			fissionError == null ? "fission_" + ghidraName : "", fissionEntry, fissionSize,
+			fissionEntry, fissionError);
+		ComparisonMetadata metadata = new ComparisonMetadata(
+			"demo.elf", "ELF64", "x86_64", 64, "a".repeat(64),
+			"12.2 (PUBLIC 20261016)", "0.1.0", "1.2.0", "b".repeat(40), "c");
+		return ComparisonResult.create(identity, hostEntry, fissionEntry,
+			hostImageBase, fissionImageBase, metadata,
+			"int f()\nreturn 0;", "uint f()\nreturn 0;",
+			ghidraError, fissionError, left, right);
 	}
 
 	private static List<SourceLine> lines(String... texts) {
@@ -59,6 +79,7 @@ public final class ComparisonTest {
 		check(equal.rows().stream().allMatch(row -> row.kind() == RowKind.EQUAL), "all equal");
 		check(equal.stats().equalLines() == 4, "equal stat");
 		check(Math.abs(equal.stats().similarity() - 1.0) < 0.0001, "equal similarity");
+		check(equal.algorithm().equals(LineAligner.ALGORITHM_MYERS), "equal myers algorithm");
 
 		AlignmentResult changed = LineAligner.align(
 			lines("int f(long a)"),
@@ -106,6 +127,7 @@ public final class ComparisonTest {
 		AlignmentResult none = LineAligner.align(List.of(), List.of());
 		check(none.rows().isEmpty(), "both empty");
 		check(none.stats().similarity() == 1.0, "both empty similarity");
+		check(none.algorithm().equals(LineAligner.ALGORITHM_EMPTY), "empty algorithm");
 	}
 
 	private static void testOrderAndSymmetry() {
@@ -133,11 +155,9 @@ public final class ComparisonTest {
 		List<SourceLine> right = List.of(
 			new SourceLine(1, "uint f()", List.of(new AddressSpan(0x201000, 0x201000))),
 			new SourceLine(2, "return 0;", List.of(new AddressSpan(0x201010, 0x201010))));
-		ComparisonResult result = ComparisonResult.create(
-			"f", 0x401000L, 0x201000L, 0x400000L, 0x200000L,
-			"demo.elf", "ELF64", "x86_64", 64,
-			"0.1.0", "1.2.0", "a".repeat(40), "c",
-			"", "", null, left, right);
+		ComparisonResult result = result("f", 0x401000L, 0x201000L, 0x400000L, 0x200000L,
+			34, 34, null, null, left, right);
+		check(result.identity().consistent(), "consistent identity");
 		check(result.rowForHostAddress(0x401010L, mapper) == 1, "row for host address");
 		check(result.rowForHostAddress(0x401000L, mapper) == 0, "row for function address");
 		check(result.hostAddressForRow(1, false, mapper) == 0x401010L,
@@ -157,11 +177,8 @@ public final class ComparisonTest {
 		List<SourceLine> right = List.of(
 			new SourceLine(1, "uint f()", List.of(new AddressSpan(0x201000, 0x201000))),
 			new SourceLine(2, "return 0;", List.of(new AddressSpan(0x201010, 0x201010))));
-		ComparisonResult result = ComparisonResult.create(
-			"weird/name", 0x401000L, 0x201000L, 0x400000L, 0x200000L,
-			"demo.elf", "ELF64", "x86_64", 64,
-			"0.1.0", "1.2.0", "b".repeat(40), "c",
-			"int f()\nreturn 0;", "uint f()\nreturn 0;", null, left, right);
+		ComparisonResult result = result("weird/name", 0x401000L, 0x201000L, 0x400000L, 0x200000L,
+			34, 34, null, null, left, right);
 		String json = ComparisonExporter.toJson(result);
 		JsonObject root = JsonParser.parseString(json).getAsJsonObject();
 		check(ComparisonExporter.SCHEMA.equals(root.get("schema").getAsString()), "export schema");
@@ -180,6 +197,22 @@ public final class ComparisonTest {
 		check(address.get("start").getAsString().equals("0x401000"), "export address span");
 		check(ComparisonExporter.suggestedFileName(result)
 			.equals("fission-compare-weird_name-0x401000.json"), "suggested filename safe");
+
+		check(root.getAsJsonObject("program").get("binary_sha256").getAsString()
+			.equals("a".repeat(64)), "export binary sha256");
+		check(root.getAsJsonObject("engines").getAsJsonObject("ghidra")
+			.get("version").getAsString().equals("12.2 (PUBLIC 20261016)"),
+			"export ghidra version");
+		check(root.getAsJsonObject("engines").getAsJsonObject("ghidra")
+			.get("success").getAsBoolean(), "export ghidra success");
+		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("success").getAsBoolean(), "export fission success");
+		check(root.getAsJsonObject("alignment").get("algorithm").getAsString()
+			.equals(LineAligner.ALGORITHM_MYERS), "export alignment algorithm");
+		check(root.getAsJsonObject("function").get("identity_consistent").getAsBoolean(),
+			"export identity consistency");
+		check(root.getAsJsonObject("function").getAsJsonArray("warnings").isEmpty(),
+			"export no warnings");
 		try {
 			java.nio.file.Path file = java.nio.file.Files.createTempFile("fission-compare-", ".json");
 			try {
@@ -196,6 +229,74 @@ public final class ComparisonTest {
 		}
 	}
 
+	private static void testFunctionIdentityAndFailureStates() {
+		FunctionIdentity mismatch = FunctionIdentity.evaluate(
+			"foo", 0x401000L, 34, "foo", 0x401010L, 28, 0x401000L, null);
+		check(!mismatch.consistent(), "mismatched identity inconsistent");
+		check(!mismatch.entryMatches(), "mismatched entry");
+		check(!mismatch.sizeMatches(), "mismatched size");
+		check(mismatch.warnings().stream().anyMatch(w -> w.contains("entry")),
+			"entry mismatch warning");
+		check(mismatch.warnings().stream().anyMatch(w -> w.contains("size differs")),
+			"size mismatch warning");
+
+		ComparisonResult failedFission = result("f", 0x401000L, 0x201000L,
+			0x400000L, 0x200000L, 34, 0, null, "[bridge_closed] process exited",
+			lines("int f()", "{", "return 0;", "}"), List.of());
+		check(!failedFission.identity().consistent(), "failed fission inconsistent");
+		check(failedFission.identity().warnings().stream()
+			.anyMatch(w -> w.contains("Fission decompilation failed")), "fission failure warning");
+		JsonObject root = JsonParser.parseString(ComparisonExporter.toJson(failedFission))
+			.getAsJsonObject();
+		check(root.getAsJsonObject("function").get("identity_consistent").getAsBoolean() == false,
+			"export inconsistent identity");
+		check(root.getAsJsonObject("function").getAsJsonArray("warnings").size() > 0,
+			"export identity warnings");
+		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("success").getAsBoolean() == false, "export fission failure state");
+		check(root.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("error").getAsString().contains("bridge_closed"), "export fission error");
+		check(root.getAsJsonObject("engines").getAsJsonObject("ghidra")
+			.get("success").getAsBoolean(), "export ghidra success with fission failure");
+
+		ComparisonResult failedGhidra = result("f", 0x401000L, 0x201000L,
+			0x400000L, 0x200000L, 34, 34, "Ghidra failed", null,
+			List.of(), lines("uint f()", "{", "return 0;", "}"));
+		JsonObject ghidraRoot = JsonParser.parseString(ComparisonExporter.toJson(failedGhidra))
+			.getAsJsonObject();
+		check(ghidraRoot.getAsJsonObject("engines").getAsJsonObject("ghidra")
+			.get("success").getAsBoolean() == false, "export ghidra failure state");
+		check(ghidraRoot.getAsJsonObject("engines").getAsJsonObject("fission")
+			.get("success").getAsBoolean(), "export fission success with ghidra failure");
+	}
+
+	private static void testAlignmentAlgorithms() {
+		List<SourceLine> left = new ArrayList<>();
+		List<SourceLine> right = new ArrayList<>();
+		for (int i = 0; i < 1500; i++) {
+			left.add(new SourceLine(i + 1, "left " + i, List.of()));
+			right.add(new SourceLine(i + 1, "right " + i, List.of()));
+		}
+		AlignmentResult budget = LineAligner.align(left, right);
+		check(budget.algorithm().equals(LineAligner.ALGORITHM_FALLBACK_MEMORY),
+			"memory budget fallback algorithm");
+		check(budget.rows().size() == 1500, "memory budget fallback rows");
+	}
+
+	private static void testMemoryBudgetFallback() {
+		List<SourceLine> left = new ArrayList<>();
+		List<SourceLine> right = new ArrayList<>();
+		for (int i = 0; i < 1600; i++) {
+			left.add(new SourceLine(i + 1, "L" + i, List.of()));
+			right.add(new SourceLine(i + 1, "R" + i, List.of()));
+		}
+		AlignmentResult result = LineAligner.align(left, right);
+		check(result.algorithm().equals(LineAligner.ALGORITHM_FALLBACK_MEMORY),
+			"memory budget algorithm");
+		check(result.rows().size() == 1600, "memory budget rows");
+		check(result.stats().changedLines() == 1600, "memory budget changed stats");
+	}
+
 	private static void testLargeFallback() {
 		List<SourceLine> left = new ArrayList<>();
 		List<SourceLine> right = new ArrayList<>();
@@ -208,6 +309,8 @@ public final class ComparisonTest {
 		check(result.rows().size() == 2101, "large fallback row count");
 		check(result.stats().equalLines() == 2100, "large fallback equal count");
 		check(result.stats().rightOnlyLines() == 1, "large fallback extra count");
+		check(result.algorithm().equals(LineAligner.ALGORITHM_FALLBACK_LINES),
+			"large fallback algorithm");
 	}
 
 	private static void check(boolean condition, String name) {

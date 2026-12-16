@@ -16,12 +16,44 @@ Fission analysis in the plugin.
   `ghidra_only` (red) or `fission_only` (green).
 - `changed` rows highlight the whole line (yellow) and compute a common prefix
   and suffix to highlight the differing middle segment.
-- Outputs larger than 4000 combined lines fall back to positional pairing to
-  keep memory bounded; this is recorded as a line-level comparison only.
+- Myers trace arrays are bounded by a 32 MiB budget in addition to the
+  4000-combined-line limit. Outputs exceeding either bound fall back to
+  positional pairing; the artifact's `alignment.algorithm` records which path
+  ran: `myers`, `positional_fallback_lines`, `positional_fallback_memory` or
+  `empty`.
 
 The highlighted difference is textual, not a proof of semantic equivalence.
 Different type recovery, naming, casts or structuring can all produce
 `changed` rows even when both outputs are valid.
+
+## Function identity validation
+
+Ghidra and Fission can detect different function boundaries. Before presenting
+a comparison, `FunctionIdentity` checks:
+
+- Fission's returned function address equals the mapped Ghidra entry address;
+- Ghidra's function body size equals Fission's reported function size;
+- function names are recorded (name differences are informational because
+  generic prefixes such as `FUN_` and `sub_` are expected to differ).
+
+A mismatch is shown as an identity warning above the comparison and stored in
+the JSON artifact under `function.warnings` and
+`function.identity_consistent`. Comparisons are still shown so boundary
+differences can be inspected, but they are marked as not directly comparable.
+
+## Engine failure states
+
+Ghidra and Fission success/error states are preserved independently:
+
+- The worker attempts Ghidra decompilation even if Fission fails and builds a
+  partial comparison with whichever side succeeded.
+- `engines.ghidra.success/error` and `engines.fission.success/error` are
+  exported, and the panel marks a failed side and shows both error summaries.
+- A fatal Fission session error schedules session teardown asynchronously;
+  running **Compare Current Function** (F8) starts a fresh session and retries.
+- Superseded queued analysis tasks are cancelled with `Future.cancel(false)` in
+  addition to generation checks; active work is bounded by the decompiler
+  timeouts and bridge teardown on session close.
 
 ## Statistics
 
@@ -66,26 +98,49 @@ printed, UTF-8, trailing newline). Suggested filename:
   "tool": {"name": "fission-ghidra", "version": "0.1.0"},
   "function": {
     "name": "sum_bytes",
+    "ghidra_name": "sum_bytes",
+    "fission_name": "sum_bytes",
     "ghidra_address": "0x201470",
-    "fission_address": "0x201470"
+    "fission_address": "0x201470",
+    "fission_decompiled_address": "0x201470",
+    "ghidra_size": 34,
+    "fission_size": 34,
+    "entry_matches": true,
+    "size_matches": true,
+    "name_matches": true,
+    "identity_consistent": true,
+    "warnings": []
   },
   "program": {
     "name": "ground_truth_fixture.elf",
     "format": "ELF64",
     "arch": "x86_64",
     "bits": 64,
+    "binary_sha256": "2f05eb1886901dee85d0d534017d2b50a50410b846d1bee085aeb601a218be74",
     "ghidra_image_base": "0x200000",
     "fission_image_base": "0x200000"
   },
   "engines": {
-    "ghidra": {"name": "Ghidra", "error": null},
+    "ghidra": {
+      "name": "Ghidra",
+      "version": "12.2 (PUBLIC ...)",
+      "success": true,
+      "error": null
+    },
     "fission": {
       "name": "Fission",
+      "success": true,
+      "error": null,
       "engine_version": "1.2.0",
       "engine_commit": "...",
       "sdk_version": "0.1.0",
       "code_language": "c"
     }
+  },
+  "alignment": {
+    "algorithm": "myers",
+    "max_lines_for_myers": 4000,
+    "max_trace_bytes": 33554432
   },
   "stats": {
     "ghidra_lines": 17,
@@ -128,8 +183,10 @@ hexadecimal).
   function for deterministic before/after comparisons.
 - Diff artifacts across Fission commits to track changes in alignment,
   similarity and specific changed lines.
-- Artifacts include both engine versions/commits and image bases so results are
-  attributable to exact inputs.
+- Artifacts include both engine versions/commits, Ghidra version, binary
+  SHA-256, image bases, alignment algorithm and function identity/failure
+  status so results are attributable to exact inputs and can skip invalid
+  comparisons in regression tooling.
 - Address maps in the artifact allow reproducing source-to-address navigation
   without rerunning the GUI.
 
