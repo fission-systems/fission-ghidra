@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# End-to-end check against a real Ghidra installation.
+#
+# Temporarily installs the built extension archive into
+# $GHIDRA_INSTALL_DIR/Ghidra/Extensions/fission-ghidra, imports the ELF fixture
+# headlessly, and verifies plugin-package discovery, session creation, address
+# mapping and decompilation. The temporary extension is removed on exit, and
+# the script refuses to run if that extension directory already exists.
+#
+# Usage:
+#   GHIDRA_INSTALL_DIR=/path/to/ghidra \
+#   FISSION_TEST_PYTHON=/path/to/python \
+#   scripts/test-ghidra-headless.sh
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${GHIDRA_INSTALL_DIR:-}" ]]; then
+	echo "GHIDRA_INSTALL_DIR must be set to a Ghidra installation." >&2
+	exit 1
+fi
+python_bin="${FISSION_TEST_PYTHON:-python3}"
+
+if [[ -n "${FISSION_EXTENSION_ZIP:-}" ]]; then
+	zip_path="$FISSION_EXTENSION_ZIP"
+else
+	zip_path="$(ls -t "$repo_root"/dist/*fission-ghidra.zip 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$zip_path" || ! -f "$zip_path" ]]; then
+	echo "No extension archive found. Build it first with gradlew -p . buildExtension." >&2
+	exit 1
+fi
+
+ext_dir="$GHIDRA_INSTALL_DIR/Ghidra/Extensions/fission-ghidra"
+if [[ -e "$ext_dir" ]]; then
+	echo "Refusing to overwrite existing extension at $ext_dir" >&2
+	exit 1
+fi
+
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fission-ghidra-headless.XXXXXX")"
+cleanup() {
+	rm -rf "$ext_dir" "$tmp_dir"
+}
+trap cleanup EXIT
+
+mkdir -p "$tmp_dir/extract" "$tmp_dir/scripts" "$tmp_dir/project"
+unzip -q "$zip_path" -d "$tmp_dir/extract"
+source_dir="$(find "$tmp_dir/extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+mkdir -p "$(dirname "$ext_dir")"
+cp -R "$source_dir" "$ext_dir"
+
+cat > "$tmp_dir/scripts/VerifyFission.java" <<'JAVA'
+import ghidra.app.script.GhidraScript;
+import ghidra.framework.plugintool.Plugin;
+import ghidra.framework.plugintool.util.PluginPackage;
+import ghidra.util.classfinder.ClassSearcher;
+import fission.ghidra.client.DecompilationResult;
+import fission.ghidra.host.GhidraFissionSession;
+import fission.ghidra.plugin.FissionPluginPackage;
+
+public class VerifyFission extends GhidraScript {
+    @Override
+    public void run() throws Exception {
+        println("PROGRAM=" + currentProgram.getName());
+        println("EXEC=" + currentProgram.getExecutablePath());
+        println("IMAGE_BASE=" + currentProgram.getImageBase());
+        println("PLUGIN_PACKAGE_EXISTS=" + PluginPackage.exists(FissionPluginPackage.NAME));
+        boolean pluginFound = ClassSearcher.getClasses(Plugin.class).stream()
+            .anyMatch(type -> type.getName().equals("fission.ghidra.plugin.FissionPlugin"));
+        println("PLUGIN_CLASS_FOUND=" + pluginFound);
+        long hostAddress = currentProgram.getImageBase().getOffset() + 0x1470L;
+        println("HOST_ADDRESS=0x" + Long.toHexString(hostAddress));
+        try (GhidraFissionSession session = GhidraFissionSession.open(currentProgram)) {
+            println("SESSION_IMAGE_BASE=0x" + Long.toHexString(session.info().imageBase()));
+            println("SESSION_FORMAT=" + session.info().format());
+            DecompilationResult result = session.decompileHostAddress(hostAddress);
+            println("RESULT_NAME=" + result.name());
+            println("RESULT_ADDRESS=0x" + Long.toHexString(result.address()));
+            println("RESULT_LANGUAGE=" + result.codeLanguage());
+            println("RESULT_CODE_HAS_NAME=" + result.code().contains("sum_bytes"));
+        }
+    }
+}
+JAVA
+
+log="$tmp_dir/headless.log"
+if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHeadless" \
+	"$tmp_dir/project" TestProj \
+	-import "$repo_root/tests/fixtures/elf_x64_ground_truth.elf" \
+	-noanalysis \
+	-scriptPath "$tmp_dir/scripts" \
+	-postScript VerifyFission.java \
+	-deleteproject > "$log" 2>&1; then
+	cat "$log" >&2
+	exit 1
+fi
+
+grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_' "$log" \
+	| sed -E 's/^.*VerifyFission\.java> //; s/ \(GhidraScript\).*$//'
+
+for expected in \
+	'PLUGIN_PACKAGE_EXISTS=true' \
+	'PLUGIN_CLASS_FOUND=true' \
+	'SESSION_IMAGE_BASE=0x200000' \
+	'SESSION_FORMAT=ELF64' \
+	'RESULT_NAME=sum_bytes' \
+	'RESULT_ADDRESS=0x201470' \
+	'RESULT_LANGUAGE=c' \
+	'RESULT_CODE_HAS_NAME=true'; do
+	if ! grep -q "$expected" "$log"; then
+		echo "Missing expected headless result: $expected" >&2
+		cat "$log" >&2
+		exit 1
+	fi
+done
+echo "Ghidra headless integration test passed."

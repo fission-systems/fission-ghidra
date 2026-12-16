@@ -1,0 +1,19 @@
+# Gradle / Ghidra extension build output
+.gradle/
+build/
+dist/
+lib/
+bin/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

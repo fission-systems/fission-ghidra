@@ -1,0 +1,33 @@
+// Builds the Fission Ghidra extension.
+//
+// Set GHIDRA_INSTALL_DIR to the Ghidra installation directory (or pass
+// -PGHIDRA_INSTALL_DIR=<path>) and invoke Ghidra's Gradle wrapper:
+//
+//     $GHIDRA_INSTALL_DIR/support/gradle/gradlew -p . buildExtension
+//
+// The resulting extension archive is written to dist/.
+
+def ghidraInstallDir = null
+if (System.getenv("GHIDRA_INSTALL_DIR")) {
+	ghidraInstallDir = System.getenv("GHIDRA_INSTALL_DIR")
+}
+else if (project.hasProperty("GHIDRA_INSTALL_DIR")) {
+	ghidraInstallDir = project.getProperty("GHIDRA_INSTALL_DIR")
+}
+
+if (!ghidraInstallDir) {
+	throw new GradleException("GHIDRA_INSTALL_DIR is not set. Set the environment variable or pass -PGHIDRA_INSTALL_DIR=<path>.")
+}
+
+apply from: new File(ghidraInstallDir).getCanonicalPath() + "/support/buildExtension.gradle"
+
+// The Python bridge package is shipped inside the extension root. Keep tests
+// and development-only files out of the release archive.
+buildExtension.exclude '.git'
+buildExtension.exclude '.gitignore'
+buildExtension.exclude '**/__pycache__/**'
+buildExtension.exclude '**/*.pyc'
+buildExtension.exclude 'docs/**'
+buildExtension.exclude 'python/tests/**'
+buildExtension.exclude 'scripts/**'
+buildExtension.exclude 'tests/**'
