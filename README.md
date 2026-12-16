@@ -1,5 +1,7 @@
 # fission-ghidra
 
+[![CI](https://github.com/fission-systems/fission-ghidra/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/fission-ghidra/actions/workflows/ci.yml)
+
 Official Ghidra extension integrating the [Fission](https://github.com/fission-systems/Fission)
 analysis and decompilation engine.
 
@@ -14,6 +16,9 @@ Ghidra's own decompiler.
 **P0 (initial integration):** the extension builds, starts a Fission session
 for the active program, maps Ghidra addresses to Fission virtual addresses, and
 shows Fission decompilation for the current function in a dedicated panel.
+Program files are verified against Ghidra's recorded import hash before a
+session starts, process teardown runs off the Swing event thread, and queued
+stale analysis requests are skipped.
 
 | Phase | Feature | Status |
 |---|---|---|
@@ -52,6 +57,9 @@ fission_ghidra_bridge (Python)  ->  fission-python SDK  ->  Fission Rust engine
 - **Threading.** Bridge/analysis work runs on a single background executor;
   Swing updates happen on the event thread and stale responses are discarded by
   generation checks.
+- **Program identity validation.** Before starting Python, the plugin checks
+  that the program is backed by a readable local file whose SHA-256/MD5 matches
+  the hash Ghidra recorded at import and refuses unverifiable programs.
 - **Address mapping.** Ghidra program addresses and Fission virtual addresses
   are mapped by image-base-relative offset, so rebased imports work as well as
   identical-base imports.
@@ -133,6 +141,16 @@ simplest way to ensure the extension sees them.
 The panel header shows the Ghidra function address and, when it differs, the
 mapped Fission address. The status line shows the output language, Fission
 engine version/commit, SDK version and any fallback reason.
+
+## CI and release
+
+- `.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual
+  dispatches: Python bridge tests, extension build against Ghidra 12.2, Java
+  client integration tests, Ghidra headless integration tests, and extension
+  ZIP artifact upload.
+- `.github/workflows/release.yml` runs on published GitHub releases (and manual
+  dispatch), runs the same validation, generates `SHA256SUMS`, uploads build
+  artifacts, and attaches the extension ZIP plus checksum file to the release.
 
 ## Development
 

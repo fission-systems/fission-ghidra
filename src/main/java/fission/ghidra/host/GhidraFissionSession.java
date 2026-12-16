@@ -1,6 +1,5 @@
 package fission.ghidra.host;
 
-import java.io.File;
 import java.util.Collections;
 import java.util.Map;
 
@@ -36,20 +35,7 @@ public final class GhidraFissionSession implements AutoCloseable {
 
 	public static GhidraFissionSession open(Program program, Map<String, ?> options)
 			throws BridgeException {
-		if (program == null) {
-			throw new BridgeException("no_program", "No Ghidra program is active");
-		}
-		String executablePath = program.getExecutablePath();
-		if (executablePath == null || executablePath.isBlank()
-				|| !new File(executablePath).isFile()) {
-			throw new BridgeException("program_file_unavailable",
-				"Ghidra program '" + program.getName()
-					+ "' is not backed by a readable local file"
-					+ (executablePath == null || executablePath.isBlank()
-						? " (executable path is empty)"
-						: ": " + executablePath)
-					+ ". Import the binary from a local file to use Fission.");
-		}
+		String executablePath = ProgramIdentityValidator.validate(program);
 
 		FissionClient client = FissionClient.start();
 		try {

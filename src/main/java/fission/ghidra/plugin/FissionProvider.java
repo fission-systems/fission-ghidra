@@ -3,6 +3,7 @@ package fission.ghidra.plugin;
 import java.awt.event.KeyEvent;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JComponent;
@@ -38,15 +39,16 @@ public final class FissionProvider extends ComponentProvider {
 	private final FissionPlugin plugin;
 	private final FissionResultPanel panel;
 	private final ExecutorService analysisExecutor;
+	private final ExecutorService closeExecutor;
 	private final AtomicLong attachGeneration = new AtomicLong();
 	private final AtomicLong decompileGeneration = new AtomicLong();
 
-	// Swing-thread state.
+	// Swing-thread state; disposed is read by background tasks too.
 	private Program currentProgram;
 	private Address lastAddress;
 	private GhidraFissionSession session;
 	private boolean opening;
-	private boolean disposed;
+	private volatile boolean disposed;
 	private Long pendingEntry;
 	private String pendingName;
 	private Long currentRequestedEntry;
@@ -57,6 +59,11 @@ public final class FissionProvider extends ComponentProvider {
 		this.panel = new FissionResultPanel();
 		this.analysisExecutor = Executors.newSingleThreadExecutor(runnable -> {
 			Thread thread = new Thread(runnable, "Fission-Analysis");
+			thread.setDaemon(true);
+			return thread;
+		});
+		this.closeExecutor = Executors.newSingleThreadExecutor(runnable -> {
+			Thread thread = new Thread(runnable, "Fission-Close");
 			thread.setDaemon(true);
 			return thread;
 		});
@@ -100,8 +107,9 @@ public final class FissionProvider extends ComponentProvider {
 			return;
 		}
 		if (session != null) {
-			session.close();
+			GhidraFissionSession previous = session;
 			session = null;
+			closeSessionAsync(previous);
 		}
 		if (!sameProgram) {
 			currentProgram = program;
@@ -116,7 +124,12 @@ public final class FissionProvider extends ComponentProvider {
 		panel.showLoading("Loading Fission session: " + program.getName(),
 			"Starting Python bridge and loading binary with fission-python...");
 
-		analysisExecutor.submit(() -> {
+		submitAnalysis(() -> {
+			// Drop queued work for a program that is no longer current before
+			// validating the file or starting another Python process.
+			if (disposed || attachId != attachGeneration.get()) {
+				return;
+			}
 			try {
 				GhidraFissionSession opened = GhidraFissionSession.open(program);
 				SwingUtilities.invokeLater(() -> handleOpened(program, attachId, opened));
@@ -135,7 +148,7 @@ public final class FissionProvider extends ComponentProvider {
 
 	private void handleOpened(Program program, long attachId, GhidraFissionSession opened) {
 		if (disposed || attachId != attachGeneration.get() || program != currentProgram) {
-			opened.close();
+			closeSessionAsync(opened);
 			return;
 		}
 		opening = false;
@@ -170,8 +183,9 @@ public final class FissionProvider extends ComponentProvider {
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {
-			session.close();
+			GhidraFissionSession previous = session;
 			session = null;
+			closeSessionAsync(previous);
 		}
 		currentProgram = null;
 		lastAddress = null;
@@ -272,7 +286,12 @@ public final class FissionProvider extends ComponentProvider {
 		panel.showLoading(functionName + " @ " + AddressMapper.toHex(entryOffset),
 			"Decompiling with Fission...");
 
-		analysisExecutor.submit(() -> {
+		submitAnalysis(() -> {
+			// Latest-wins scheduling: a queued request that has been superseded
+			// returns here without touching the bridge or delaying newer work.
+			if (disposed || generation != decompileGeneration.get()) {
+				return;
+			}
 			try {
 				DecompilationResult result = active.decompileHostAddress(entryOffset);
 				SwingUtilities.invokeLater(
@@ -309,9 +328,9 @@ public final class FissionProvider extends ComponentProvider {
 			return;
 		}
 		if (error.isSessionFatal()) {
-			active.close();
 			if (session == active) {
 				session = null;
+				closeSessionAsync(active);
 			}
 			currentRequestedEntry = null;
 			panel.showError("Fission session lost",
@@ -319,6 +338,42 @@ public final class FissionProvider extends ComponentProvider {
 		}
 		else {
 			panel.showError("Fission decompilation failed", formatError(error));
+		}
+	}
+
+	private void submitAnalysis(Runnable task) {
+		try {
+			analysisExecutor.execute(task);
+		}
+		catch (RejectedExecutionException ignored) {
+			// Plugin is shutting down; no new work should be queued.
+		}
+	}
+
+	/**
+	 * Process/transport teardown is kept off the Swing event thread because
+	 * closing a bridge may wait for the child process to exit.
+	 */
+	private void closeSessionAsync(GhidraFissionSession target) {
+		if (target == null) {
+			return;
+		}
+		Runnable task = () -> {
+			try {
+				target.close();
+			}
+			catch (RuntimeException e) {
+				Msg.warn(this, "Failed to close Fission session", e);
+			}
+		};
+		try {
+			closeExecutor.execute(task);
+		}
+		catch (RejectedExecutionException e) {
+			// The close executor is already shut down; still keep teardown off EDT.
+			Thread closer = new Thread(task, "Fission-Close");
+			closer.setDaemon(true);
+			closer.start();
 		}
 	}
 
@@ -331,9 +386,11 @@ public final class FissionProvider extends ComponentProvider {
 		attachGeneration.incrementAndGet();
 		decompileGeneration.incrementAndGet();
 		if (session != null) {
-			session.close();
+			GhidraFissionSession previous = session;
 			session = null;
+			closeSessionAsync(previous);
 		}
 		analysisExecutor.shutdownNow();
+		closeExecutor.shutdown();
 	}
 }

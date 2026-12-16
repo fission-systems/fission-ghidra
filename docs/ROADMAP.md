@@ -17,3 +17,8 @@ analysis and decompilation behavior.
 
 P0 intentionally keeps the scope small: show Fission's decompilation for the
 current function from a clean, isolated integration.
+
+P0 hardening (completed): process teardown off the Swing event thread,
+latest-wins skipping of queued stale analysis requests, program file identity
+validation against Ghidra's recorded hash, and GitHub Actions CI plus release
+archive automation.

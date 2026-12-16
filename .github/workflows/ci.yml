@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test Ghidra extension
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install fission-python
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "fission-python>=0.1.0,<0.2.0"
+          python -c "import fission; print(fission.__version__, fission.engine_version(), fission.engine_commit())"
+
+      - name: Cache Ghidra 12.2
+        id: cache-ghidra
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ghidra_12.2_PUBLIC
+          key: ghidra-12.2-PUBLIC-20261016
+
+      - name: Download Ghidra 12.2
+        if: steps.cache-ghidra.outputs.cache-hit != 'true'
+        run: |
+          curl -L --fail --retry 3 -o "$RUNNER_TEMP/ghidra.zip" \
+            "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"
+          unzip -q "$RUNNER_TEMP/ghidra.zip" -d "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/ghidra.zip"
+          test -x "$RUNNER_TEMP/ghidra_12.2_PUBLIC/support/analyzeHeadless"
+
+      - name: Python bridge tests
+        run: PYTHONPATH=python python -m unittest discover -s python/tests -v
+
+      - name: Build extension
+        env:
+          GHIDRA_INSTALL_DIR: ${{ runner.temp }}/ghidra_12.2_PUBLIC
+        run: |
+          "$GHIDRA_INSTALL_DIR/support/gradle/gradlew" -p . buildExtension --console=plain
+          unzip -l dist/*.zip
+
+      - name: Java client integration tests
+        env:
+          GHIDRA_INSTALL_DIR: ${{ runner.temp }}/ghidra_12.2_PUBLIC
+          FISSION_TEST_PYTHON: python
+        run: bash scripts/test-java.sh
+
+      - name: Ghidra headless integration test
+        env:
+          GHIDRA_INSTALL_DIR: ${{ runner.temp }}/ghidra_12.2_PUBLIC
+          FISSION_TEST_PYTHON: python
+        run: bash scripts/test-ghidra-headless.sh
+
+      - name: Upload extension archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: fission-ghidra-extension
+          path: dist/*.zip
+          if-no-files-found: error

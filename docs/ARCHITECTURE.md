@@ -28,7 +28,10 @@ without changing the protocol or analysis path.
 2. `FissionProvider` discards the previous generation and submits session
    creation to its single background executor.
 3. On the worker thread, `GhidraFissionSession.open(program)`:
-   - verifies the program is backed by a readable local executable file;
+   - runs `ProgramIdentityValidator` to verify the program is open, backed by a
+     readable local file, and that the file's SHA-256 (or legacy MD5) matches
+     the hash Ghidra recorded at import; unverifiable/changed files are rejected
+     before any Python process is started;
    - starts a Python process (`python -u -m fission_ghidra_bridge`) with the
      bundled package on `PYTHONPATH`;
    - performs the `handshake` request, rejecting incompatible protocol or SDK
@@ -37,9 +40,10 @@ without changing the protocol or analysis path.
    - creates an `AddressMapper` from Ghidra's image base to Fission's reported
      image base.
 4. The result is delivered to the Swing event thread; a generation check drops
-   results for programs that are no longer current. Stale sessions are closed.
-5. On `programClosed` or plugin disposal, the session/client is closed and the
-   child process is terminated.
+   results for programs that are no longer current. Stale sessions are closed
+   asynchronously on a dedicated close thread.
+5. On `programClosed` or plugin disposal, the session/client is handed to the
+   close executor and the child process is terminated without blocking Swing.
 
 One program uses one bridge process and one Fission session. This keeps failure
 containment simple and guarantees no cross-program state leaks.
@@ -72,17 +76,41 @@ Limitations for P0:
 
 - **Swing event thread:** all plugin state (`currentProgram`, session
   reference, current function, panel widgets). UI updates only happen here.
-- **Fission-Analysis thread (single-thread executor):** session start, every
-  `decompile` RPC, and process teardown. Requests are serialized.
+- **Fission-Analysis thread (single-thread executor):** session start and every
+  `decompile` RPC. Requests are serialized.
+- **Fission-Close thread (single-thread executor):** all session/process
+  teardown, including stale sessions and plugin disposal, so process waits never
+  block the Swing event thread.
 - **Bridge reader thread:** reads JSON-lines responses from Python stdout and
   completes per-request futures by id.
 - **Bridge stderr thread:** drains stderr into a bounded tail buffer for
   diagnostics, so the child process can never block on a full stderr pipe.
 
 Each attach and decompile request carries a monotonically increasing
-generation. Responses that arrive after the program changed, the cursor moved
-to another function, or the plugin was disposed are ignored. The UI thread
-never blocks on Python/SDK work.
+generation. Queued tasks check their generation before touching the bridge, so
+superseded requests are skipped instead of delaying the latest one. Responses
+that arrive after the program changed, the cursor moved to another function, or
+the plugin was disposed are ignored. Repeated cursor events for the same
+function are coalesced. The UI thread never blocks on file hashing, Python/SDK
+work, or process teardown.
+
+## Program identity validation
+
+Fission analyzes the original file path recorded by Ghidra, not a serialized
+copy of the in-memory program. `ProgramIdentityValidator` rejects states where
+that identity is not guaranteed:
+
+| Error code | Condition |
+|---|---|
+| `program_closed` | The Ghidra program is already closed |
+| `program_file_unavailable` | Executable path is empty, missing, unreadable or not a regular file |
+| `program_identity_unverified` | Ghidra recorded neither SHA-256 nor MD5 at import |
+| `program_file_changed` | Current file hash differs from Ghidra's recorded hash |
+
+File hashing and validation run on the background analysis thread before the
+Python bridge is spawned. In-memory Ghidra byte patches that do not alter the
+backing file are not detected as a separate identity mismatch yet; this remains
+a limitation for P1.
 
 ## Failure isolation
 

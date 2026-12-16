@@ -42,17 +42,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$tmp_dir/extract" "$tmp_dir/scripts" "$tmp_dir/project"
+mkdir -p "$tmp_dir/extract" "$tmp_dir/scripts" "$tmp_dir/project" "$tmp_dir/fixture"
 unzip -q "$zip_path" -d "$tmp_dir/extract"
 source_dir="$(find "$tmp_dir/extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 mkdir -p "$(dirname "$ext_dir")"
 cp -R "$source_dir" "$ext_dir"
+# Import a temporary copy so the identity-mismatch check can modify the file
+# without touching the checked-in fixture.
+cp "$repo_root/tests/fixtures/elf_x64_ground_truth.elf" "$tmp_dir/fixture/sample.elf"
 
 cat > "$tmp_dir/scripts/VerifyFission.java" <<'JAVA'
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+
 import ghidra.app.script.GhidraScript;
 import ghidra.framework.plugintool.Plugin;
 import ghidra.framework.plugintool.util.PluginPackage;
 import ghidra.util.classfinder.ClassSearcher;
+import fission.ghidra.client.BridgeException;
 import fission.ghidra.client.DecompilationResult;
 import fission.ghidra.host.GhidraFissionSession;
 import fission.ghidra.plugin.FissionPluginPackage;
@@ -78,6 +86,23 @@ public class VerifyFission extends GhidraScript {
             println("RESULT_LANGUAGE=" + result.codeLanguage());
             println("RESULT_CODE_HAS_NAME=" + result.code().contains("sum_bytes"));
         }
+
+        Path executable = Path.of(currentProgram.getExecutablePath());
+        byte[] original = Files.readAllBytes(executable);
+        String mismatchCode = "none";
+        try {
+            Files.write(executable, new byte[] { 0 }, StandardOpenOption.APPEND);
+            try (GhidraFissionSession ignored = GhidraFissionSession.open(currentProgram)) {
+                mismatchCode = "none";
+            }
+            catch (BridgeException error) {
+                mismatchCode = error.code();
+            }
+        }
+        finally {
+            Files.write(executable, original);
+        }
+        println("FILE_MISMATCH_CODE=" + mismatchCode);
     }
 }
 JAVA
@@ -85,7 +110,7 @@ JAVA
 log="$tmp_dir/headless.log"
 if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHeadless" \
 	"$tmp_dir/project" TestProj \
-	-import "$repo_root/tests/fixtures/elf_x64_ground_truth.elf" \
+	-import "$tmp_dir/fixture/sample.elf" \
 	-noanalysis \
 	-scriptPath "$tmp_dir/scripts" \
 	-postScript VerifyFission.java \
@@ -94,7 +119,7 @@ if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHea
 	exit 1
 fi
 
-grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_' "$log" \
+grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|FILE_MISMATCH_CODE=' "$log" \
 	| sed -E 's/^.*VerifyFission\.java> //; s/ \(GhidraScript\).*$//'
 
 for expected in \
@@ -105,7 +130,8 @@ for expected in \
 	'RESULT_NAME=sum_bytes' \
 	'RESULT_ADDRESS=0x201470' \
 	'RESULT_LANGUAGE=c' \
-	'RESULT_CODE_HAS_NAME=true'; do
+	'RESULT_CODE_HAS_NAME=true' \
+	'FILE_MISMATCH_CODE=program_file_changed'; do
 	if ! grep -q "$expected" "$log"; then
 		echo "Missing expected headless result: $expected" >&2
 		cat "$log" >&2

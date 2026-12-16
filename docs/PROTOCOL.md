@@ -176,7 +176,10 @@ process with status 0.
 
 Transport-level failures (`bridge_closed`, `bridge_io_error`, `timeout`,
 `interrupted`, `python_unavailable`, `bridge_not_found`) are generated on the
-host side.
+host side. Host program validation can additionally report `no_program`,
+`program_closed`, `program_file_unavailable`, `program_identity_unverified`,
+`program_file_changed`, and `program_validation_failed` before the protocol is
+started.
 
 ## Versioning
 
