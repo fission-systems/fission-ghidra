@@ -88,7 +88,7 @@ public final class GhidraDecompilerService implements AutoCloseable {
 		DecompileResults results;
 		try {
 			results = decompiler.decompileFunction(function, DECOMPILE_TIMEOUT_SECONDS,
-				monitorFor(cancellationToken));
+				cancellationMonitor(cancellationToken));
 		}
 		catch (RuntimeException | LinkageError e) {
 			return GhidraDecompilation.failure("Ghidra decompilation failed: "
@@ -162,7 +162,8 @@ public final class GhidraDecompilerService implements AutoCloseable {
 		return lineAddresses;
 	}
 
-	private static TaskMonitorAdapter monitorFor(CancellationToken cancellationToken) {
+	/** Build the monitor passed to Ghidra's decompiler for cancellation tests. */
+	public static TaskMonitorAdapter cancellationMonitor(CancellationToken cancellationToken) {
 		if (cancellationToken == null) {
 			return new TaskMonitorAdapter();
 		}

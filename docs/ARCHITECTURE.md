@@ -79,26 +79,32 @@ Limitations for P0:
 
 - **Swing event thread:** all plugin state (`currentProgram`, session
   reference, current function, panel widgets). UI updates only happen here.
-- **Fission-Analysis thread (single-thread, bounded queue 4):** session start,
-  every Fission `decompile` RPC and the paired Ghidra decompilation. Requests
-  are serialized; generation and cancellation checks run between Fission and
-  Ghidra work so a superseded request skips the second decompiler. In-flight
-  Ghidra decompilation receives a cooperative `CancellationToken` monitor.
-- **Fission-Close thread (single-thread, bounded queue 16):** all session and
-  process teardown, including the Ghidra decompiler process, stale sessions and
-  plugin disposal, so process waits never block the Swing event thread.
-- **Fission-Export thread (single-thread, bounded queue 4):** writes JSON
-  comparison artifacts off the UI thread and reports status back to Swing.
+- **Fission-Analysis thread (single-thread, bounded latest-wins queue 4):**
+  session start, every Fission `decompile` RPC and the paired Ghidra
+  decompilation. Requests are serialized; generation and cancellation checks
+  run between Fission and Ghidra work so a superseded request skips the second
+  decompiler. In-flight Ghidra decompilation receives a cooperative
+  `CancellationToken` monitor.
+- **Fission-Close thread (single-thread, unbounded preserving queue):** all
+  session and process teardown, including the Ghidra decompiler process, stale
+  sessions and plugin disposal, so process waits never block the Swing event
+  thread and teardown is never discarded.
+- **Fission-Export thread (single-thread, bounded queue 4, reject-on-full):**
+  writes JSON comparison artifacts off the UI thread, reports status back to
+  Swing, and warns the user instead of dropping a requested export when full.
 - **Bridge reader thread:** reads JSON-lines responses from Python stdout and
   completes per-request futures by id.
 - **Bridge stderr thread:** drains stderr into a bounded tail buffer for
   diagnostics, so the child process can never block on a full stderr pipe.
 
-Bounded executor queues drop their oldest queued item under pressure, keeping
-the newest work; pending futures are also cancelled explicitly when superseded.
-Fission SDK decompilation itself has no cancellation API, so cancellation of
-that stage is cooperative at the host boundary and process teardown is used to
-unblock active requests on program close or plugin disposal.
+Queue policies differ by purpose: analysis drops the oldest queued request to
+keep the newest, close preserves every teardown task, and export rejects
+overflow so the user is notified. Pending futures are cancelled explicitly when
+superseded. Fission SDK decompilation itself has no cancellation API, so
+cancellation of that stage is cooperative at the host boundary and process
+teardown is used to unblock active requests on program close or plugin
+disposal. Ghidra cancellation is tested at the monitor boundary (token ->
+`TaskMonitorAdapter`) and for pre-cancelled decompilation in the headless suite.
 
 Each attach and decompile request carries a monotonically increasing
 generation. Superseded queued tasks are cancelled and also check their

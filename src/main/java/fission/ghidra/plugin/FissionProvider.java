@@ -6,11 +6,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JComponent;
@@ -57,7 +55,6 @@ import resources.Icons;
  */
 public final class FissionProvider extends ComponentProvider {
 	private static final int ANALYSIS_QUEUE_CAPACITY = 4;
-	private static final int CLOSE_QUEUE_CAPACITY = 16;
 	private static final int EXPORT_QUEUE_CAPACITY = 4;
 
 	private final FissionPlugin plugin;
@@ -86,34 +83,15 @@ public final class FissionProvider extends ComponentProvider {
 		this.plugin = plugin;
 		this.panel = new FissionComparisonPanel();
 		this.analysisExecutor =
-			newBoundedSingleThreadExecutor("Fission-Analysis", ANALYSIS_QUEUE_CAPACITY);
-		this.closeExecutor =
-			newBoundedSingleThreadExecutor("Fission-Close", CLOSE_QUEUE_CAPACITY);
+			FissionExecutors.latestWins("Fission-Analysis", ANALYSIS_QUEUE_CAPACITY);
+		this.closeExecutor = FissionExecutors.preserveAll("Fission-Close");
 		this.exportExecutor =
-			newBoundedSingleThreadExecutor("Fission-Export", EXPORT_QUEUE_CAPACITY);
+			FissionExecutors.abortWhenFull("Fission-Export", EXPORT_QUEUE_CAPACITY);
 		panel.setRowSelectionListener(this::handleRowClicked);
 
 		setDefaultWindowPosition(WindowPosition.RIGHT);
 		setVisible(true);
 		createActions();
-	}
-
-	private static ThreadPoolExecutor newBoundedSingleThreadExecutor(String name, int capacity) {
-		return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-			new ArrayBlockingQueue<>(capacity),
-			runnable -> {
-				Thread thread = new Thread(runnable, name);
-				thread.setDaemon(true);
-				return thread;
-			},
-			(runnable, executor) -> {
-				if (executor.isShutdown()) {
-					throw new RejectedExecutionException(name + " executor is shut down");
-				}
-				// Keep the latest work when an executor queue reaches its bound.
-				executor.getQueue().poll();
-				executor.execute(runnable);
-			});
 	}
 
 	private void cancelInFlightWork() {
@@ -537,7 +515,15 @@ public final class FissionProvider extends ComponentProvider {
 			});
 		}
 		catch (RejectedExecutionException e) {
-			panel.setStatusText("Export failed: plugin is shutting down.");
+			if (disposed || exportExecutor.isShutdown()) {
+				panel.setStatusText("Export failed: plugin is shutting down.");
+			}
+			else {
+				panel.setStatusText("Export queue is full; try again after pending exports.");
+				Msg.showInfo(this, panel, "Export queue is full",
+					"The comparison export queue is full. Wait for pending exports to finish "
+						+ "and try again.");
+			}
 		}
 	}
 

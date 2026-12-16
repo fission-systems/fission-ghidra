@@ -228,6 +228,10 @@ public final class ComparisonTest {
 			"export similarity numeric");
 		check(root.getAsJsonObject("alignment").get("algorithm").getAsString()
 			.equals(LineAligner.ALGORITHM_MYERS), "export alignment algorithm");
+		check(root.get("comparison_status").getAsString().equals("valid"),
+			"export comparison status valid");
+		check(result.comparisonStatus() == ComparisonStatus.VALID,
+			"comparison status valid");
 		check(root.getAsJsonObject("function").get("identity_consistent").getAsBoolean(),
 			"export identity consistency");
 		check(root.getAsJsonObject("function").getAsJsonArray("warnings").isEmpty(),
@@ -265,8 +269,12 @@ public final class ComparisonTest {
 		check(!failedFission.identity().consistent(), "failed fission inconsistent");
 		check(failedFission.identity().warnings().stream()
 			.anyMatch(w -> w.contains("Fission decompilation failed")), "fission failure warning");
+		check(failedFission.comparisonStatus() == ComparisonStatus.ENGINE_FAILURE,
+			"failure comparison status");
 		JsonObject root = JsonParser.parseString(ComparisonExporter.toJson(failedFission))
 			.getAsJsonObject();
+		check(root.get("comparison_status").getAsString().equals("engine_failure"),
+			"export failure comparison status");
 		check(root.getAsJsonObject("function").get("identity_consistent").getAsBoolean() == false,
 			"export inconsistent identity");
 		check(root.getAsJsonObject("function").getAsJsonArray("warnings").size() > 0,
@@ -308,6 +316,21 @@ public final class ComparisonTest {
 			"export fission fallback reason");
 		check(fallbackEngine.get("engine_used").getAsString().equals("fallback"),
 			"export fission fallback engine");
+
+		ComparisonResult mismatchResult = result("f", 0x401000L, 0x201000L,
+			0x400000L, 0x200000L, 34, 28, null, null,
+			lines("int f()"), lines("uint f()"));
+		check(mismatchResult.comparisonStatus() == ComparisonStatus.IDENTITY_MISMATCH,
+			"identity mismatch comparison status");
+		check(!mismatchResult.similarityAvailable(), "identity mismatch similarity unavailable");
+		check(mismatchResult.stats().summary(mismatchResult.similarityAvailable())
+			.contains("similarity N/A"), "identity mismatch summary N/A");
+		JsonObject mismatchRoot = JsonParser.parseString(ComparisonExporter.toJson(mismatchResult))
+			.getAsJsonObject();
+		check(mismatchRoot.get("comparison_status").getAsString()
+			.equals("identity_mismatch"), "export identity mismatch status");
+		check(mismatchRoot.getAsJsonObject("stats").get("similarity").isJsonNull(),
+			"export identity mismatch similarity null");
 	}
 
 	private static void testAlignmentAlgorithms() {

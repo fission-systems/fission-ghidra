@@ -36,10 +36,11 @@ a comparison, `FunctionIdentity` checks:
 - function names are recorded (name differences are informational because
   generic prefixes such as `FUN_` and `sub_` are expected to differ).
 
-A mismatch is shown as an identity warning above the comparison and stored in
-the JSON artifact under `function.warnings` and
-`function.identity_consistent`. Comparisons are still shown so boundary
-differences can be inspected, but they are marked as not directly comparable.
+A mismatch is shown as an identity warning above the comparison, sets
+`comparison_status` to `identity_mismatch`, and is stored in the JSON artifact
+under `function.warnings` and `function.identity_consistent`. Comparisons are
+still shown so boundary differences can be inspected, but similarity is reported
+as `N/A` and they are marked as not directly comparable.
 
 ## Engine failure states
 
@@ -58,9 +59,12 @@ Ghidra and Fission success/error states are preserved independently:
   addition to generation checks. In-flight Ghidra decompilation is cooperatively
   cancelled via a `TaskMonitorAdapter` backed by `CancellationToken`; closing a
   session kills the bridge process to unblock active Fission requests.
-- Analysis/close/export executors use bounded queues (4/16/4), dropping the
-  oldest queued task when full so the latest request is retained. JSON export
-  file writing runs on the background export executor.
+- Executor queue policies are purpose-specific: analysis uses a bounded
+  latest-wins queue (capacity 4, dropping the oldest queued request); close uses
+  an unbounded queue so teardown is never discarded; export uses a bounded queue
+  (capacity 4) that rejects overflow with a visible user warning instead of
+  dropping a requested export. JSON export file writing runs on the background
+  export executor.
 
 ## Statistics
 
@@ -77,10 +81,12 @@ Each comparison produces line-level counts:
 | `similarity_available` | `false` when either decompiler failed |
 | `similarity` | `2 * equal_lines / (ghidra_lines + fission_lines)`; `1.0` when both are empty; `null` in JSON when unavailable |
 
-When either engine fails, similarity is shown as **N/A** in the panel and exported
-as `null` with `similarity_available: false`; the line counts remain available
-for the partial output that did succeed. The panel displays a compact form of
-these metrics above the two columns.
+When either engine fails, or when the function identity check detects a
+boundary mismatch, similarity is shown as **N/A** in the panel and exported as
+`null` with `similarity_available: false`; line counts remain available for
+inspection. The top-level `comparison_status` is one of `valid`,
+`identity_mismatch` or `engine_failure` (engine failure takes precedence). The
+panel displays a compact form of these metrics above the two columns.
 
 ## Address synchronization
 
@@ -106,6 +112,7 @@ printed, UTF-8, trailing newline). Suggested filename:
 ```json
 {
   "schema": "fission-ghidra-comparison/v1",
+  "comparison_status": "valid",
   "tool": {"name": "fission-ghidra", "version": "0.1.0"},
   "function": {
     "name": "sum_bytes",

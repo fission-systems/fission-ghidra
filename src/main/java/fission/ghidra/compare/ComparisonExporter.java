@@ -57,6 +57,7 @@ public final class ComparisonExporter {
 	private static JsonObject toJsonObject(ComparisonResult result) {
 		JsonObject root = new JsonObject();
 		root.addProperty("schema", SCHEMA);
+		root.addProperty("comparison_status", result.comparisonStatus().wireValue());
 
 		JsonObject tool = new JsonObject();
 		tool.addProperty("name", "fission-ghidra");

@@ -117,9 +117,20 @@ public record ComparisonResult(
 		return metadata.fissionFallbackReason();
 	}
 
-	/** Similarity is meaningful only when both decompilers completed. */
+	/** Overall comparison validity for statistics and regression corpora. */
+	public ComparisonStatus comparisonStatus() {
+		if (ghidraError != null || fissionError != null) {
+			return ComparisonStatus.ENGINE_FAILURE;
+		}
+		if (identity != null && !identity.consistent()) {
+			return ComparisonStatus.IDENTITY_MISMATCH;
+		}
+		return ComparisonStatus.VALID;
+	}
+
+	/** Similarity is meaningful only for a valid comparison of the same function. */
 	public boolean similarityAvailable() {
-		return ghidraError == null && fissionError == null;
+		return comparisonStatus() == ComparisonStatus.VALID;
 	}
 
 	/** Find the aligned row containing a Ghidra-space address, or -1. */

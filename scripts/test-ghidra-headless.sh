@@ -134,6 +134,12 @@ public class VerifyFission extends GhidraScript {
             println("ALIGNMENT_ALGORITHM=" + comparison.alignmentAlgorithm());
             println("FISSION_FALLBACK_INFO="
                 + (result.engineUsed() != null && !result.engineUsed().isBlank()));
+            var monitorToken = new fission.ghidra.host.CancellationToken();
+            var monitor = fission.ghidra.host.GhidraDecompilerService
+                .cancellationMonitor(monitorToken);
+            println("GHIDRA_CANCEL_MONITOR_BEFORE=" + monitor.isCancelled());
+            monitorToken.cancel();
+            println("GHIDRA_CANCEL_MONITOR_AFTER=" + monitor.isCancelled());
             var cancelledToken = new fission.ghidra.host.CancellationToken();
             cancelledToken.cancel();
             var cancelled = session.decompileGhidraHostAddress(hostAddress, cancelledToken);
@@ -172,7 +178,7 @@ if ! FISSION_GHIDRA_PYTHON="$python_bin" "$GHIDRA_INSTALL_DIR/support/analyzeHea
 	exit 1
 fi
 
-grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|GHIDRA_DECOMPILE_|GHIDRA_LINE_|COMPARISON_|FUNCTION_IDENTITY_|BINARY_SHA256_|GHIDRA_VERSION_|ALIGNMENT_|FISSION_FALLBACK_|GHIDRA_CANCEL_|FILE_MISMATCH_CODE=' "$log" \
+grep -E 'PROGRAM=|EXEC=|IMAGE_BASE=|PLUGIN_PACKAGE_EXISTS=|PLUGIN_CLASS_FOUND=|HOST_ADDRESS=|SESSION_|RESULT_|GHIDRA_DECOMPILE_|GHIDRA_LINE_|COMPARISON_|FUNCTION_IDENTITY_|BINARY_SHA256_|GHIDRA_VERSION_|ALIGNMENT_|FISSION_FALLBACK_|GHIDRA_CANCEL_|GHIDRA_CANCEL_MONITOR_|FILE_MISMATCH_CODE=' "$log" \
 	| sed -E 's/^.*VerifyFission\.java> //; s/ \(GhidraScript\).*$//'
 
 for expected in \
@@ -194,6 +200,8 @@ for expected in \
 	'GHIDRA_VERSION_PRESENT=true' \
 	'ALIGNMENT_ALGORITHM=myers' \
 	'FISSION_FALLBACK_INFO=true' \
+	'GHIDRA_CANCEL_MONITOR_BEFORE=false' \
+	'GHIDRA_CANCEL_MONITOR_AFTER=true' \
 	'GHIDRA_CANCEL_SUPPORTED=true' \
 	'FILE_MISMATCH_CODE=program_file_changed'; do
 	if ! grep -q "$expected" "$log"; then
