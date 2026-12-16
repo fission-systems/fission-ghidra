@@ -62,6 +62,9 @@ import ghidra.framework.plugintool.util.PluginPackage;
 import ghidra.util.classfinder.ClassSearcher;
 import fission.ghidra.client.BridgeException;
 import fission.ghidra.client.DecompilationResult;
+import fission.ghidra.compare.ComparisonResult;
+import fission.ghidra.compare.SourceLines;
+import fission.ghidra.host.GhidraDecompilation;
 import fission.ghidra.host.GhidraFissionSession;
 import fission.ghidra.plugin.FissionPluginPackage;
 
@@ -85,6 +88,30 @@ public class VerifyFission extends GhidraScript {
             println("RESULT_ADDRESS=0x" + Long.toHexString(result.address()));
             println("RESULT_LANGUAGE=" + result.codeLanguage());
             println("RESULT_CODE_HAS_NAME=" + result.code().contains("sum_bytes"));
+            println("RESULT_LINE_MAPPINGS=" + !result.lineMappings().isEmpty());
+
+            GhidraDecompilation ghidra = session.decompileGhidraHostAddress(hostAddress);
+            println("GHIDRA_DECOMPILE_OK=" + ghidra.success());
+            println("GHIDRA_DECOMPILE_ERROR=" + (ghidra.errorMessage() == null ? "" : ghidra.errorMessage()));
+            println("GHIDRA_DECOMPILE_HAS_NAME=" + ghidra.code().contains("sum_bytes"));
+            println("GHIDRA_LINE_ADDRESSES="
+                + ghidra.lines().stream().anyMatch(line -> !line.addresses().isEmpty()));
+
+            var fissionLines = SourceLines.fromCode(result.code(),
+                SourceLines.fromFissionMappings(result.lineMappings()));
+            var comparison = ComparisonResult.create(
+                "sum_bytes", hostAddress, session.mapper().toFission(hostAddress),
+                session.mapper().hostImageBase(), session.mapper().fissionImageBase(),
+                currentProgram.getName(), session.info().format(), session.info().arch(),
+                session.info().bits(), session.info().sdkVersion(),
+                session.info().engineVersion(), session.info().engineCommit(),
+                result.codeLanguage(), ghidra.code(), result.code(),
+                ghidra.success() ? null : ghidra.errorMessage(),
+                ghidra.success() ? ghidra.lines() : java.util.List.of(), fissionLines);
+            println("COMPARISON_ROWS=" + comparison.rows().size());
+            println("COMPARISON_STATS=" + comparison.stats().summary());
+            println("COMPARISON_ADDRESS_MAPS="
+                + (comparison.rowForHostAddress(hostAddress, session.mapper()) >= 0));
         }
 
         Path executable = Path.of(currentProgram.getExecutablePath());
@@ -131,6 +158,11 @@ for expected in \
 	'RESULT_ADDRESS=0x201470' \
 	'RESULT_LANGUAGE=c' \
 	'RESULT_CODE_HAS_NAME=true' \
+	'RESULT_LINE_MAPPINGS=true' \
+	'GHIDRA_DECOMPILE_OK=true' \
+	'GHIDRA_DECOMPILE_HAS_NAME=true' \
+	'GHIDRA_LINE_ADDRESSES=true' \
+	'COMPARISON_ADDRESS_MAPS=true' \
 	'FILE_MISMATCH_CODE=program_file_changed'; do
 	if ! grep -q "$expected" "$log"; then
 		echo "Missing expected headless result: $expected" >&2

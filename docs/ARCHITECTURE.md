@@ -12,8 +12,9 @@
 
 | Layer | Package / path | Responsibility |
 |---|---|---|
-| Ghidra UI | `fission.ghidra.plugin` | Plugin entry point, events, Swing panel, actions |
-| Ghidra binding | `fission.ghidra.host.GhidraFissionSession` | Reads program file/image base, owns host address mapper |
+| Ghidra UI | `fission.ghidra.plugin` | Plugin entry point, events, comparison panel, diff rendering, actions |
+| Comparison model | `fission.ghidra.compare` | Myers line alignment, inline ranges, stats, address row lookup, JSON exporter |
+| Ghidra binding | `fission.ghidra.host` | Program validation, `GhidraFissionSession`, Ghidra `DecompInterface` wrapper |
 | Host-agnostic client | `fission.ghidra.client` | Process lifecycle, JSON-lines RPC, records, `AddressMapper` |
 | Python bridge | `python/fission_ghidra_bridge` | Protocol dispatch, SDK compatibility check, `fission.Binary` session |
 | Fission SDK | `fission-python` / Fission Rust engine | Loading, analysis, IR/CFG, decompilation |
@@ -38,7 +39,9 @@ without changing the protocol or analysis path.
      versions;
    - opens the file with `fission.load` via the `open` request;
    - creates an `AddressMapper` from Ghidra's image base to Fission's reported
-     image base.
+     image base;
+   - creates a read-only `GhidraDecompilerService` wrapping Ghidra's existing
+     `DecompInterface` (never replacing Ghidra's decompiler).
 4. The result is delivered to the Swing event thread; a generation check drops
    results for programs that are no longer current. Stale sessions are closed
    asynchronously on a dedicated close thread.
@@ -76,11 +79,13 @@ Limitations for P0:
 
 - **Swing event thread:** all plugin state (`currentProgram`, session
   reference, current function, panel widgets). UI updates only happen here.
-- **Fission-Analysis thread (single-thread executor):** session start and every
-  `decompile` RPC. Requests are serialized.
+- **Fission-Analysis thread (single-thread executor):** session start, every
+  Fission `decompile` RPC and the paired Ghidra decompilation. Requests are
+  serialized; generation checks run between Fission and Ghidra work so a
+  superseded request skips the second decompiler.
 - **Fission-Close thread (single-thread executor):** all session/process
-  teardown, including stale sessions and plugin disposal, so process waits never
-  block the Swing event thread.
+  teardown, including the Ghidra decompiler process, stale sessions and plugin
+  disposal, so process waits never block the Swing event thread.
 - **Bridge reader thread:** reads JSON-lines responses from Python stdout and
   completes per-request futures by id.
 - **Bridge stderr thread:** drains stderr into a bounded tail buffer for
@@ -92,7 +97,24 @@ superseded requests are skipped instead of delaying the latest one. Responses
 that arrive after the program changed, the cursor moved to another function, or
 the plugin was disposed are ignored. Repeated cursor events for the same
 function are coalesced. The UI thread never blocks on file hashing, Python/SDK
-work, or process teardown.
+work, Ghidra decompilation, diffing or process teardown.
+
+## Comparison pipeline
+
+1. The analysis thread gets Fission's `Decompilation` including
+   `line_mappings`, then Ghidra's `DecompileResults` C text and token markup.
+2. Ghidra token addresses are grouped by `ClangLine` number; Fission line
+   mappings are normalized into `AddressSpan`s. Both sides become ordered
+   `SourceLine` lists.
+3. `LineAligner` runs a Myers line diff (positional fallback for very large
+   outputs), pairs adjacent removals/insertions into changed rows, computes
+   prefix/suffix inline ranges and line-level stats.
+4. `FissionComparisonPanel` renders aligned rows in two synchronized
+   `DiffCodeView` columns with row/inline highlights and line-number gutters.
+5. Each row retains both sides' address spans. Clicking a row resolves a
+   Ghidra-space address (mapping Fission addresses through `AddressMapper`) and
+   calls `ProgramPlugin.goTo`; listing cursor movement highlights the matching
+   row. `ComparisonExporter` serializes the result as deterministic JSON.
 
 ## Program identity validation
 

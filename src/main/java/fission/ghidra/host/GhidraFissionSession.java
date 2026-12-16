@@ -22,11 +22,14 @@ public final class GhidraFissionSession implements AutoCloseable {
 	private final FissionClient client;
 	private final AddressMapper mapper;
 	private final SessionInfo info;
+	private final GhidraDecompilerService decompiler;
 
-	private GhidraFissionSession(FissionClient client, AddressMapper mapper, SessionInfo info) {
+	private GhidraFissionSession(FissionClient client, AddressMapper mapper, SessionInfo info,
+			GhidraDecompilerService decompiler) {
 		this.client = client;
 		this.mapper = mapper;
 		this.info = info;
+		this.decompiler = decompiler;
 	}
 
 	public static GhidraFissionSession open(Program program) throws BridgeException {
@@ -42,7 +45,8 @@ public final class GhidraFissionSession implements AutoCloseable {
 			SessionInfo info = client.open(executablePath, options);
 			long ghidraImageBase = program.getImageBase().getOffset();
 			AddressMapper mapper = new AddressMapper(ghidraImageBase, info.imageBase());
-			return new GhidraFissionSession(client, mapper, info);
+			GhidraDecompilerService decompiler = new GhidraDecompilerService(program);
+			return new GhidraFissionSession(client, mapper, info, decompiler);
 		}
 		catch (BridgeException | RuntimeException e) {
 			client.close();
@@ -70,8 +74,18 @@ public final class GhidraFissionSession implements AutoCloseable {
 		return client.decompile(fissionAddress);
 	}
 
+	/** Decompile using Ghidra's built-in decompiler for comparison output. */
+	public GhidraDecompilation decompileGhidraHostAddress(long ghidraAddressOffset) {
+		return decompiler.decompile(ghidraAddressOffset);
+	}
+
 	@Override
 	public void close() {
-		client.close();
+		try {
+			decompiler.close();
+		}
+		finally {
+			client.close();
+		}
 	}
 }

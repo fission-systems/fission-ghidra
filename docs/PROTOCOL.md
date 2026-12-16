@@ -140,9 +140,21 @@ Result:
   "engine_used": "rust_sleigh",
   "fell_back": false,
   "fallback_reason": null,
-  "code_prehir": null
+  "code_prehir": null,
+  "line_mappings": [
+    {
+      "line_number": 9,
+      "addresses": ["0x201470"],
+      "defined_variables": []
+    }
+  ]
 }
 ```
+
+`line_mappings` is additive in protocol v1. Each entry maps a 1-based source
+line number to zero or more Fission virtual addresses and optional defined
+variable names. Hosts use it for comparison alignment and address-synchronized
+navigation.
 
 ### `close`
 

@@ -1,7 +1,12 @@
 package fission.ghidra.client;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -174,12 +179,53 @@ public final class FissionClient implements AutoCloseable {
 				FissionBridge.getString(result, "engine_used", null),
 				FissionBridge.getBoolean(result, "fell_back", false),
 				FissionBridge.getString(result, "fallback_reason", null),
-				FissionBridge.getString(result, "code_prehir", null));
+				FissionBridge.getString(result, "code_prehir", null),
+				parseLineMappings(result));
 		}
 		catch (IllegalArgumentException e) {
 			throw new BridgeException("bridge_error",
 				"Fission bridge returned an invalid decompilation result: " + e.getMessage(), e);
 		}
+	}
+
+	private static List<LineMapping> parseLineMappings(JsonObject result) {
+		JsonElement element = result.get("line_mappings");
+		if (element == null || !element.isJsonArray()) {
+			return Collections.emptyList();
+		}
+		JsonArray array = element.getAsJsonArray();
+		List<LineMapping> mappings = new ArrayList<>(array.size());
+		for (JsonElement item : array) {
+			if (!item.isJsonObject()) {
+				continue;
+			}
+			JsonObject mapping = item.getAsJsonObject();
+			int lineNumber = (int) FissionBridge.getLong(mapping, "line_number", 0);
+			List<Long> addresses = new ArrayList<>();
+			JsonElement addressElement = mapping.get("addresses");
+			if (addressElement != null && addressElement.isJsonArray()) {
+				for (JsonElement address : addressElement.getAsJsonArray()) {
+					if (address.isJsonPrimitive()) {
+						addresses.add(AddressMapper.parseHex(address.getAsString()));
+					}
+				}
+			}
+			List<String> definedVariables = new ArrayList<>();
+			JsonElement variableElement = mapping.get("defined_variables");
+			if (variableElement != null && variableElement.isJsonArray()) {
+				for (JsonElement variable : variableElement.getAsJsonArray()) {
+					if (variable.isJsonPrimitive()) {
+						definedVariables.add(variable.getAsString());
+					}
+				}
+			}
+			if (lineNumber > 0) {
+				mappings.add(new LineMapping(lineNumber,
+					Collections.unmodifiableList(addresses),
+					Collections.unmodifiableList(definedVariables)));
+			}
+		}
+		return Collections.unmodifiableList(mappings);
 	}
 
 	/**

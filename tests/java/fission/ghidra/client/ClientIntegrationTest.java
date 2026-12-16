@@ -65,6 +65,10 @@ public final class ClientIntegrationTest {
 			check(result.code().contains("sum_bytes"), "decompiled code");
 			check("c".equals(result.codeLanguage()), "code language");
 			check(result.engineUsed() != null, "engine used");
+			check(!result.lineMappings().isEmpty(), "line mappings present");
+			check(result.lineMappings().stream()
+				.anyMatch(mapping -> mapping.addresses().contains(0x201470L)),
+				"line mappings include function entry address");
 			client.close();
 			check(!client.isAlive(), "client closed");
 		}

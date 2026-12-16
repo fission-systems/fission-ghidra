@@ -8,7 +8,10 @@ analysis and decompilation behavior.
 | P0 | Ghidra extension scaffold and SDK bridge | Done | Gradle extension archive, process-isolated Python bridge over JSON-lines |
 | P0 | Binary session and address mapping | Done | One session per program, image-base-relative mapping |
 | P0 | Fission decompilation result panel | Done | Dedicated dockable panel, auto-decompile on function change, F8 retry |
-| P1 | Ghidra/Fission decompilation comparison | Planned | Side-by-side/text diff without replacing Ghidra decompiler |
+| P1 | Ghidra/Fission decompilation comparison | Done | Side-by-side aligned view using Ghidra's existing decompiler; no replacement |
+| P1 | Line alignment and diff highlighting | Done | Myers line diff, inline prefix/suffix changes, one-sided row highlighting |
+| P1 | Per-function difference statistics and export | Done | Line stats/similarity plus deterministic JSON artifact export |
+| P1 | Ghidra <-> Fission address navigation sync | Done | Line-to-address maps from both decompilers; click and cursor sync |
 | P1 | PreHIR viewer | Planned | Requires `prehir` output in `decompile` result display |
 | P1 | P-code IR viewer | Planned | Uses SDK IR model; host must not invent IR |
 | P1 | CFG viewer | Planned | Uses SDK CFG model |

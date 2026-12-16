@@ -13,24 +13,37 @@ Ghidra's own decompiler.
 
 ## Status
 
-**P0 (initial integration):** the extension builds, starts a Fission session
-for the active program, maps Ghidra addresses to Fission virtual addresses, and
-shows Fission decompilation for the current function in a dedicated panel.
-Program files are verified against Ghidra's recorded import hash before a
-session starts, process teardown runs off the Swing event thread, and queued
-stale analysis requests are skipped.
+**P0 + comparison P1:** the extension builds, starts a Fission session for the
+active program, maps Ghidra addresses to Fission virtual addresses, and shows
+Ghidra and Fission decompilation side by side in a comparison panel with line
+alignment, diff highlighting, per-function statistics, JSON export and
+synchronized address navigation. Program files are verified against Ghidra's
+recorded import hash before a session starts, process teardown runs off the
+Swing event thread, and queued stale analysis requests are skipped.
 
 | Phase | Feature | Status |
 |---|---|---|
 | P0 | Ghidra extension scaffold and SDK bridge | Done |
 | P0 | Binary session and address mapping | Done |
 | P0 | Fission decompilation result panel | Done |
-| P1 | Ghidra/Fission decompilation comparison | Planned |
+| P1 | Ghidra/Fission decompilation comparison | Done |
+| P1 | Line alignment and diff highlighting | Done |
+| P1 | Per-function difference statistics and JSON export | Done |
+| P1 | Ghidra <-> Fission address navigation sync | Done |
 | P1 | PreHIR viewer | Planned |
 | P1 | P-code IR viewer | Planned |
 | P1 | CFG viewer | Planned |
 | P2 | Analysis performance and diagnostics panel | Planned |
 | P2 | Function name and symbol synchronization | Planned |
+
+## Screenshot
+
+![Fission Decompiler panel in Ghidra 12.2](docs/images/ghidra-fission.png)
+
+Ghidra 12.2 on macOS showing the **Fission Comparison** panel for `_start`
+in the checked-in ELF fixture: aligned Ghidra and Fission decompilation with
+changed-line and inline highlights, per-function line statistics, and an
+address mapping status line (`Ghidra ... <-> Fission ...`).
 
 ## Architecture
 
@@ -57,12 +70,17 @@ fission_ghidra_bridge (Python)  ->  fission-python SDK  ->  Fission Rust engine
 - **Threading.** Bridge/analysis work runs on a single background executor;
   Swing updates happen on the event thread and stale responses are discarded by
   generation checks.
+- **Comparison view.** Ghidra's existing `DecompInterface` and the Fission SDK
+  produce independent outputs; a Myers line alignment, changed-line/inline
+  highlighting, statistics and address-mapped rows make differences visible
+  without modifying either decompiler.
 - **Program identity validation.** Before starting Python, the plugin checks
   that the program is backed by a readable local file whose SHA-256/MD5 matches
   the hash Ghidra recorded at import and refuses unverifiable programs.
 - **Address mapping.** Ghidra program addresses and Fission virtual addresses
   are mapped by image-base-relative offset, so rebased imports work as well as
-  identical-base imports.
+  identical-base imports. Clicking a line in either comparison column jumps
+  Ghidra to the corresponding mapped address.
 - **Compatibility.** The bridge handshake exchanges protocol version, bridge
   version, Python version, SDK version and Fission engine identity. The plugin
   refuses incompatible protocols or SDK versions instead of guessing.
@@ -129,18 +147,24 @@ simplest way to ensure the extension sees them.
 
 ## Usage
 
-1. Open a program imported from a local binary file. The **Fission Decompiler**
+1. Open a program imported from a local binary file. The **Fission Comparison**
    panel starts a Fission session for the active program.
-2. Place the cursor inside a function. The panel shows the Fission
-   decompilation for that function (the function is resolved in Ghidra and its
-   address is mapped to Fission).
-3. Use the panel's refresh action or press **F8** to decompile the current
-   function again or to retry after an error.
-4. Selecting a different function triggers decompilation automatically.
+2. Place the cursor inside a function. The panel decompiles the function with
+   both Ghidra and Fission and aligns their source lines side by side.
+3. Changed lines are highlighted yellow with inline prefix/suffix highlights;
+   Ghidra-only lines are red, Fission-only lines are green.
+4. Click a line in either column to navigate Ghidra to the row's mapped address
+   and show the `Ghidra 0x... <-> Fission 0x...` mapping. Moving the cursor in
+   the listing highlights the matching comparison row.
+5. The statistics line reports line counts, equal/changed/one-sided line counts
+   and a line similarity percentage.
+6. Use the toolbar refresh action or press **F8** to recompare the current
+   function or retry after an error. Use **Export Comparison JSON** to save the
+   current result as a regression/research artifact.
+7. Selecting a different function triggers comparison automatically.
 
-The panel header shows the Ghidra function address and, when it differs, the
-mapped Fission address. The status line shows the output language, Fission
-engine version/commit, SDK version and any fallback reason.
+See [docs/COMPARISON.md](docs/COMPARISON.md) for diff semantics, statistics
+definitions and the JSON artifact schema.
 
 ## CI and release
 
@@ -160,14 +184,15 @@ Repository layout:
 build.gradle, extension.properties   Ghidra extension metadata
 src/main/java/fission/ghidra/
   client/                            host-agnostic bridge client (no Ghidra imports)
-  host/                              Ghidra <-> Fission binding and address mapping
-  plugin/                            Swing panel, provider, plugin entry point
+  compare/                           line alignment, diff stats, address rows, JSON exporter
+  host/                              Ghidra binding, program validation, Ghidra decompiler wrapper
+  plugin/                            Swing comparison panel, diff view, provider, plugin entry point
 python/fission_ghidra_bridge/        JSON-lines bridge process using fission-python
 python/tests/                        bridge and compatibility tests
-tests/java/                          host-agnostic Java client integration tests
+tests/java/                          Java client and comparison unit/integration tests
 tests/fixtures/                      checked-in ELF/Mach-O test fixtures
-docs/                                architecture, protocol, roadmap
-scripts/test-java.sh                 runs the Java integration tests
+docs/                                architecture, protocol, comparison schema, roadmap
+scripts/test-java.sh                 runs the Java tests
 ```
 
 Run the Python bridge tests:

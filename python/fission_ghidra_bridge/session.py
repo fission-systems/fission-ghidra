@@ -124,6 +124,21 @@ class BridgeSession:
         parsed = fission.parse_address(address)
         result = self._binary.decompile(parsed)
         code_prehir = getattr(result, "code_prehir", None)
+        line_mappings = []
+        for mapping in getattr(result, "line_mappings", []) or []:
+            addresses = []
+            for address_value in getattr(mapping, "addresses", []) or []:
+                addresses.append(_hex_address(address_value))
+            line_mappings.append(
+                {
+                    "line_number": int(mapping.line_number),
+                    "addresses": addresses,
+                    "defined_variables": [
+                        str(name)
+                        for name in (getattr(mapping, "defined_variables", []) or [])
+                    ],
+                }
+            )
         return {
             "address": _hex_address(result.address),
             "name": result.name,
@@ -134,6 +149,7 @@ class BridgeSession:
             "fell_back": bool(result.fell_back),
             "fallback_reason": result.fallback_reason,
             "code_prehir": code_prehir if code_prehir else None,
+            "line_mappings": line_mappings,
         }
 
     def close(self) -> Dict[str, Any]:

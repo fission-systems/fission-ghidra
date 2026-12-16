@@ -7,6 +7,7 @@ import ghidra.app.plugin.ProgramPlugin;
 import ghidra.framework.plugintool.PluginInfo;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.framework.plugintool.util.PluginStatus;
+import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Program;
 import ghidra.program.util.ProgramLocation;
 
@@ -37,10 +38,20 @@ public class FissionPlugin extends ProgramPlugin {
 	@Override
 	protected void init() {
 		super.init();
-		provider.setTitle("Fission Decompiler");
+		provider.setTitle("Fission Comparison");
 		if (currentProgram != null) {
 			provider.attachProgram(currentProgram);
 		}
+	}
+
+	/** Navigate Ghidra's listing/decompiler to a Ghidra-space address offset. */
+	public boolean goToHostAddress(long hostAddressOffset) {
+		if (currentProgram == null || currentProgram.isClosed()) {
+			return false;
+		}
+		Address address = currentProgram.getAddressFactory().getDefaultAddressSpace()
+			.getAddress(hostAddressOffset);
+		return address != null && goTo(address);
 	}
 
 	@Override

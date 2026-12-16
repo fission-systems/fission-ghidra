@@ -147,6 +147,12 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertTrue(result["engine_used"])
         self.assertIn("fell_back", result)
         self.assertIn("fallback_reason", result)
+        mappings = result["line_mappings"]
+        self.assertTrue(mappings)
+        first = mappings[0]
+        self.assertGreater(first["line_number"], 0)
+        self.assertIn("0x201470", first["addresses"])
+        self.assertIsInstance(first["defined_variables"], list)
 
         self.assertEqual(self.bridge.ok("close"), {"closed": True})
         error = self.bridge.error("decompile", {"address": "0x201470"})

@@ -1,12 +1,18 @@
 package fission.ghidra.plugin;
 
 import java.awt.event.KeyEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JComponent;
+import javax.swing.JFileChooser;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 
@@ -20,6 +26,13 @@ import docking.action.ToolBarData;
 import fission.ghidra.client.AddressMapper;
 import fission.ghidra.client.BridgeException;
 import fission.ghidra.client.DecompilationResult;
+import fission.ghidra.client.SessionInfo;
+import fission.ghidra.compare.AddressSpan;
+import fission.ghidra.compare.ComparisonExporter;
+import fission.ghidra.compare.ComparisonResult;
+import fission.ghidra.compare.SourceLine;
+import fission.ghidra.compare.SourceLines;
+import fission.ghidra.host.GhidraDecompilation;
 import fission.ghidra.host.GhidraFissionSession;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.address.Address;
@@ -29,15 +42,16 @@ import ghidra.util.Msg;
 import resources.Icons;
 
 /**
- * Component provider and controller for the Fission decompilation panel.
+ * Component provider and controller for the Ghidra/Fission comparison panel.
  *
- * <p>Swing state is confined to the Swing event thread. All bridge and SDK
- * work runs on a single background analysis thread, and responses are applied
- * only if their program/decompile generation is still current.
+ * <p>Swing state is confined to the Swing event thread. All file validation,
+ * Fission SDK work, Ghidra decompilation and process teardown run on dedicated
+ * background threads; responses are applied only if their program/decompile
+ * generation is still current.
  */
 public final class FissionProvider extends ComponentProvider {
 	private final FissionPlugin plugin;
-	private final FissionResultPanel panel;
+	private final FissionComparisonPanel panel;
 	private final ExecutorService analysisExecutor;
 	private final ExecutorService closeExecutor;
 	private final AtomicLong attachGeneration = new AtomicLong();
@@ -54,9 +68,9 @@ public final class FissionProvider extends ComponentProvider {
 	private Long currentRequestedEntry;
 
 	public FissionProvider(FissionPlugin plugin, PluginTool tool) {
-		super(tool, "Fission Decompiler", plugin.getName());
+		super(tool, "Fission Comparison", plugin.getName());
 		this.plugin = plugin;
-		this.panel = new FissionResultPanel();
+		this.panel = new FissionComparisonPanel();
 		this.analysisExecutor = Executors.newSingleThreadExecutor(runnable -> {
 			Thread thread = new Thread(runnable, "Fission-Analysis");
 			thread.setDaemon(true);
@@ -67,6 +81,7 @@ public final class FissionProvider extends ComponentProvider {
 			thread.setDaemon(true);
 			return thread;
 		});
+		panel.setRowSelectionListener(this::handleRowClicked);
 
 		setDefaultWindowPosition(WindowPosition.RIGHT);
 		setVisible(true);
@@ -74,7 +89,7 @@ public final class FissionProvider extends ComponentProvider {
 	}
 
 	private void createActions() {
-		DockingAction decompileAction = new DockingAction("Decompile Current Function",
+		DockingAction decompileAction = new DockingAction("Compare Current Function",
 			getOwner()) {
 			@Override
 			public void actionPerformed(ActionContext context) {
@@ -82,15 +97,30 @@ public final class FissionProvider extends ComponentProvider {
 			}
 		};
 		decompileAction.setToolBarData(
-			new ToolBarData(Icons.REFRESH_ICON, null, "Decompile current function with Fission"));
+			new ToolBarData(Icons.REFRESH_ICON, null, "Compare current function with Fission"));
 		decompileAction.setMenuBarData(new MenuData(
-			new String[] { "Fission", "Decompile Current Function" }, null, "Fission"));
-		decompileAction.setDescription("Decompile the current function with the Fission engine");
+			new String[] { "Fission", "Compare Current Function" }, null, "Fission"));
+		decompileAction.setDescription("Compare Ghidra and Fission decompilation for the current function");
 		decompileAction.setKeyBindingData(
 			new KeyBindingData(KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0)));
 		decompileAction.markHelpUnnecessary();
 		decompileAction.setEnabled(true);
 		addLocalAction(decompileAction);
+
+		DockingAction exportAction = new DockingAction("Export Comparison JSON", getOwner()) {
+			@Override
+			public void actionPerformed(ActionContext context) {
+				exportComparison();
+			}
+		};
+		exportAction.setToolBarData(
+			new ToolBarData(Icons.SAVE_ICON, null, "Export comparison as a JSON artifact"));
+		exportAction.setMenuBarData(new MenuData(
+			new String[] { "Fission", "Export Comparison JSON..." }, null, "Fission"));
+		exportAction.setDescription("Export the current comparison result as JSON");
+		exportAction.markHelpUnnecessary();
+		exportAction.setEnabled(true);
+		addLocalAction(exportAction);
 	}
 
 	@Override
@@ -212,7 +242,7 @@ public final class FissionProvider extends ComponentProvider {
 			}
 			if (session != null) {
 				panel.showMessage("No function at " + AddressMapper.toHex(address.getOffset()),
-					"Place the cursor inside a function to decompile it with Fission.");
+					"Place the cursor inside a function to compare decompilation with Fission.");
 			}
 			return;
 		}
@@ -233,12 +263,13 @@ public final class FissionProvider extends ComponentProvider {
 			return;
 		}
 		if (currentRequestedEntry != null && currentRequestedEntry.longValue() == entryOffset) {
+			panel.highlightHostAddress(address.getOffset(), session.mapper());
 			return;
 		}
 		requestDecompile(program, entryOffset, name, false);
 	}
 
-	/** Toolbar action: decompile the current function, retrying a failed session. */
+	/** Toolbar action: compare the current function, retrying a failed session. */
 	public void refresh() {
 		if (disposed || currentProgram == null) {
 			return;
@@ -248,7 +279,7 @@ public final class FissionProvider extends ComponentProvider {
 			: currentProgram.getFunctionManager().getFunctionContaining(lastAddress);
 		if (function == null) {
 			panel.showMessage("Fission",
-				"Place the cursor inside a function, then run Decompile Current Function.");
+				"Place the cursor inside a function, then run Compare Current Function.");
 			return;
 		}
 		long entryOffset = function.getEntryPoint().getOffset();
@@ -284,19 +315,27 @@ public final class FissionProvider extends ComponentProvider {
 		pendingEntry = null;
 		pendingName = null;
 		panel.showLoading(functionName + " @ " + AddressMapper.toHex(entryOffset),
-			"Decompiling with Fission...");
+			"Decompiling with Ghidra and Fission...");
 
 		submitAnalysis(() -> {
 			// Latest-wins scheduling: a queued request that has been superseded
-			// returns here without touching the bridge or delaying newer work.
-			if (disposed || generation != decompileGeneration.get()) {
+			// returns here without touching either decompiler.
+			if (isStale(generation)) {
 				return;
 			}
 			try {
-				DecompilationResult result = active.decompileHostAddress(entryOffset);
-				SwingUtilities.invokeLater(
-					() -> handleDecompiled(program, generation, active, entryOffset, functionName,
-						result));
+				DecompilationResult fissionResult = active.decompileHostAddress(entryOffset);
+				if (isStale(generation)) {
+					return;
+				}
+				GhidraDecompilation ghidraResult = active.decompileGhidraHostAddress(entryOffset);
+				if (isStale(generation)) {
+					return;
+				}
+				ComparisonResult comparison = buildComparison(program, active, entryOffset,
+					functionName, ghidraResult, fissionResult);
+				SwingUtilities.invokeLater(() -> handleComparison(program, generation, active,
+					entryOffset, functionName, comparison));
 			}
 			catch (BridgeException e) {
 				SwingUtilities.invokeLater(
@@ -311,14 +350,96 @@ public final class FissionProvider extends ComponentProvider {
 		});
 	}
 
-	private void handleDecompiled(Program program, long generation,
+	private boolean isStale(long generation) {
+		return disposed || generation != decompileGeneration.get();
+	}
+
+	private static ComparisonResult buildComparison(Program program, GhidraFissionSession session,
+			long entryOffset, String functionName, GhidraDecompilation ghidraResult,
+			DecompilationResult fissionResult) {
+		AddressMapper mapper = session.mapper();
+		SessionInfo info = session.info();
+		Map<Integer, List<AddressSpan>> fissionLineAddresses =
+			SourceLines.fromFissionMappings(fissionResult.lineMappings());
+		List<SourceLine> fissionLines =
+			SourceLines.fromCode(fissionResult.code(), fissionLineAddresses);
+		List<SourceLine> ghidraLines =
+			ghidraResult.success() ? ghidraResult.lines() : List.of();
+		return ComparisonResult.create(
+			functionName,
+			entryOffset,
+			mapper.toFission(entryOffset),
+			mapper.hostImageBase(),
+			mapper.fissionImageBase(),
+			program.getName(),
+			info.format(),
+			info.arch(),
+			info.bits(),
+			info.sdkVersion(),
+			info.engineVersion(),
+			info.engineCommit(),
+			fissionResult.codeLanguage(),
+			ghidraResult.code(),
+			fissionResult.code(),
+			ghidraResult.success() ? null : ghidraResult.errorMessage(),
+			ghidraLines,
+			fissionLines);
+	}
+
+	private void handleComparison(Program program, long generation,
 			GhidraFissionSession active, long entryOffset, String functionName,
-			DecompilationResult result) {
+			ComparisonResult comparison) {
 		if (disposed || generation != decompileGeneration.get() || program != currentProgram
 				|| session != active) {
 			return;
 		}
-		panel.showDecompilation(functionName, entryOffset, result, active.info());
+		panel.showComparison(comparison);
+		if (lastAddress != null) {
+			panel.highlightHostAddress(lastAddress.getOffset(), active.mapper());
+		}
+	}
+
+	private void handleRowClicked(int row, boolean fromLeft) {
+		if (disposed || session == null) {
+			return;
+		}
+		ComparisonResult result = panel.currentResult();
+		if (result == null) {
+			return;
+		}
+		AddressMapper mapper = session.mapper();
+		panel.setStatusText(result.addressSummary(row, mapper));
+		long hostAddress = result.hostAddressForRow(row, fromLeft, mapper);
+		if (hostAddress != -1L) {
+			plugin.goToHostAddress(hostAddress);
+		}
+	}
+
+	private void exportComparison() {
+		ComparisonResult result = panel.currentResult();
+		if (result == null) {
+			panel.setStatusText("No comparison result to export.");
+			return;
+		}
+		JFileChooser chooser = new JFileChooser();
+		chooser.setDialogTitle("Export Fission Comparison JSON");
+		chooser.setSelectedFile(new File(panel.suggestedExportFileName()));
+		if (chooser.showSaveDialog(panel) != JFileChooser.APPROVE_OPTION) {
+			return;
+		}
+		File selected = chooser.getSelectedFile();
+		Path target = selected.toPath();
+		if (!selected.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
+			target = target.resolveSibling(selected.getName() + ".json");
+		}
+		try {
+			ComparisonExporter.write(result, target);
+			panel.setStatusText("Exported comparison artifact: " + target);
+		}
+		catch (IOException e) {
+			Msg.showError(this, panel, "Export failed",
+				"Could not write comparison artifact: " + e.getMessage(), e);
+		}
 	}
 
 	private void handleDecompileFailure(Program program, long generation,
@@ -334,7 +455,7 @@ public final class FissionProvider extends ComponentProvider {
 			}
 			currentRequestedEntry = null;
 			panel.showError("Fission session lost",
-				formatError(error) + "\n\nRun Decompile Current Function to start a new session.");
+				formatError(error) + "\n\nRun Compare Current Function to start a new session.");
 		}
 		else {
 			panel.showError("Fission decompilation failed", formatError(error));

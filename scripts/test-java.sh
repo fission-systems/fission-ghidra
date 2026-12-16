@@ -34,4 +34,9 @@ trap 'rm -rf "$out_dir"' EXIT
 FISSION_GHIDRA_PYTHON="$python_bin" \
 FISSION_GHIDRA_BRIDGE_HOME="$repo_root/python" \
 "$java_bin" -cp "$out_dir/classes:$repo_root/build/classes/java/main:$gson_jar" \
+	fission.ghidra.compare.ComparisonTest
+
+FISSION_GHIDRA_PYTHON="$python_bin" \
+FISSION_GHIDRA_BRIDGE_HOME="$repo_root/python" \
+"$java_bin" -cp "$out_dir/classes:$repo_root/build/classes/java/main:$gson_jar" \
 	fission.ghidra.client.ClientIntegrationTest "$repo_root/tests/fixtures/elf_x64_ground_truth.elf"
