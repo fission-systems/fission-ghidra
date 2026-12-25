@@ -12,6 +12,7 @@ analysis and decompilation behavior.
 | P1 | Line alignment and diff highlighting | Done | Myers line diff, inline prefix/suffix changes, one-sided row highlighting |
 | P1 | Per-function difference statistics and export | Done | Line stats/similarity plus deterministic JSON artifact export |
 | P1 | Ghidra <-> Fission address navigation sync | Done | Line-to-address maps from both decompilers; click and cursor sync |
+| P1 | Pyghidra headless batch comparison/export | Done | Hybrid in-process `fission-python` + JPype reuse of Java `compare`/`host` classes |
 | P1 | PreHIR viewer | Planned | Requires `prehir` output in `decompile` result display |
 | P1 | P-code IR viewer | Planned | Uses SDK IR model; host must not invent IR |
 | P1 | CFG viewer | Planned | Uses SDK CFG model |
