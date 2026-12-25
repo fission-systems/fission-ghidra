@@ -22,10 +22,10 @@ import ghidra.program.model.listing.Program;
  * rejected when no recorded hash exists because the identity cannot be
  * verified.
  */
-final class ProgramIdentityValidator {
+public final class ProgramIdentityValidator {
 	private static final int BUFFER_SIZE = 64 * 1024;
 
-	record ValidatedProgram(String path, String sha256) {
+	public record ValidatedProgram(String path, String sha256) {
 	}
 
 	private ProgramIdentityValidator() {
@@ -35,7 +35,7 @@ final class ProgramIdentityValidator {
 	 * Validate the backing file and return its normalized local path and
 	 * SHA-256 digest for comparison artifacts.
 	 */
-	static ValidatedProgram validate(Program program) throws BridgeException {
+	public static ValidatedProgram validate(Program program) throws BridgeException {
 		if (program == null) {
 			throw new BridgeException("no_program", "No Ghidra program is active");
 		}

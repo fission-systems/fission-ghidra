@@ -30,6 +30,7 @@ Swing event thread, and queued stale analysis requests are skipped.
 | P1 | Line alignment and diff highlighting | Done |
 | P1 | Per-function difference statistics and JSON export | Done |
 | P1 | Ghidra <-> Fission address navigation sync | Done |
+| P1 | Pyghidra headless batch comparison/export | Done |
 | P1 | PreHIR viewer | Planned |
 | P1 | P-code IR viewer | Planned |
 | P1 | CFG viewer | Planned |
@@ -168,7 +169,9 @@ simplest way to ensure the extension sees them.
 7. Selecting a different function triggers comparison automatically.
 
 See [docs/COMPARISON.md](docs/COMPARISON.md) for diff semantics, statistics
-definitions and the JSON artifact schema.
+definitions and the JSON artifact schema. For headless batch comparison and CI
+regression export across all functions using Pyghidra, see
+[docs/PYGHIDRA.md](docs/PYGHIDRA.md).
 
 ## CI and release
 
